@@ -5,6 +5,7 @@ import { ESTATUS, estatusDe, estatusDeAuditada, textoAuditada, type DatosEstatus
 import { evaluar, type MarcaPendiente, type ServicioPendiente } from "../lib/pendientes";
 import { normalizarExpediente } from "../lib/no-contratadas";
 import { atraso, esCotizacion, esInteres } from "../lib/seguimiento";
+import { calcularFechaLimite } from "../lib/plazos";
 import { abrirRespaldo, cifrarRespaldo, huellas, porBorrar } from "../lib/respaldo";
 import { esSesionPanel } from "../lib/sesion";
 import { enlaceWhats } from "../lib/telefono";
@@ -133,4 +134,16 @@ test("números de expediente y teléfonos", () => {
   assert.equal(normalizarExpediente(null), null);
   assert.equal(enlaceWhats("55 1234 5678 / 55 0000 0000"), "https://wa.me/525512345678");
   assert.equal(enlaceWhats("123"), null);
+});
+
+test("los plazos de la auditoría son los mismos de la app: descuentan inhábiles; la negativa va en días naturales", async () => {
+  const { limiteOficio, usarInhabiles } = await import("../lib/cumplimiento");
+  const inh = new Set(["2026-11-16", "2026-11-18"]);
+  usarInhabiles(inh);
+  const n = new Date("2026-11-13T00:00:00Z"); // viernes
+  assert.equal(limiteOficio("REQ_PAGO", n)!.toISOString().slice(0, 10), "2026-11-24"); // 17, 19, 20, 23, 24
+  assert.equal(limiteOficio("ANTERIORIDAD", new Date("2026-07-16T00:00:00Z"))!.toISOString().slice(0, 10), "2026-11-17"); // el 16 es inhábil
+  assert.equal(limiteOficio("NEGATIVA", n)!.toISOString().slice(0, 10), "2026-12-13"); // 15 + 15 naturales
+  assert.equal(calcularFechaLimite("NEGATIVA", n, inh).toISOString().slice(0, 10), "2026-12-13");
+  for (const t of ["REQ_PAGO", "CONFIRMA_ACTO", "ANTERIORIDAD", "NEGATIVA"]) assert.equal(+limiteOficio(t, n)!, +calcularFechaLimite(t, n, inh));
 });

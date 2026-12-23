@@ -5,6 +5,7 @@ import { listarNombres, marcasDeFila, type Como, type FilaNombre, type MarcaEnco
 import { consultarMarcanet, esperar, MarcanetCuotaError, type ExpedienteMarcanet } from "./consulta";
 import { tipoDesdeImpi, ultimaActualizacion } from "./sincronizar";
 import { analizarContestaciones, analizarDDU, analizarRenovacion, limiteOficio, FALTA_VIGENCIA, type Juicio } from "../cumplimiento";
+import { cargarInhabiles } from "../inhabiles";
 import { sumarMeses } from "../plazos";
 
 export type MarcaAuditada = Omit<MarcaEncontrada, "nombreImpi"> & {
@@ -265,6 +266,7 @@ async function avanzar(db: PrismaClient, id: string, limite: number): Promise<bo
     (await db.expediente.findMany({ where: { numeroExpediente: { in: st.marcas.map((m) => m.expediente) } }, select: { id: true, clienteId: true, numeroExpediente: true, numeroRegistro: true, juicioNulidad: true, marcanetSync: true, fechaPresentacion: true, fechaConcesion: true, fechaVigencia: true, marcanetError: true, tramitesImpi: true, oficiosImpi: true, promocionesImpi: true } }))
       .map((e) => [e.numeroExpediente!, e])
   );
+  await cargarInhabiles(db); // los plazos de los oficios descuentan los mismos días inhábiles que la app
   const reciente = Date.now() - 7 * 864e5;
   while (st.paso! < st.marcas.length) {
     if (Date.now() > limite) return false;

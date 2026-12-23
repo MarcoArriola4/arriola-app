@@ -151,7 +151,7 @@ model Notificacion {
   tipo                String // ANTERIORIDAD | REQUERIMIENTO | IMPEDIMENTO | ALEGATOS | NEGATIVA | OTRO
   fechaNotificacion   DateTime
   fechaLimite         DateTime
-  fechaLimiteRevision DateTime? // negativas: fin de los 15 días hábiles del recurso de revisión
+  fechaLimiteRevision DateTime? // negativas: fin de los 15 días naturales del recurso de revisión
   limiteManual        Boolean    @default(false) // true = la fecha límite se escribió a mano y no se recalcula
   editadoEnApp        Boolean    @default(false) // true = se creó o se movió en la app; reimportar el Excel no lo toca
   numeroOficio        String?    @unique // número del oficio en MARCanet (cuando ya se ligó)

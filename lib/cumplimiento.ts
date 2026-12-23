@@ -17,9 +17,12 @@ type Oficio = { descripcion: string; numero: string; fechaOficio: Date | null; f
 type Promocion = { fechaPresentacion: Date | null; oficioRelacionado: string | null; descripcion: string };
 
 const f = (d: Date) => d.toLocaleDateString("es-MX", { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "UTC" });
-const SIN_INHABILES: ReadonlySet<string> = new Set();
-/** Días inhábiles oficiales del IMPI (DOF): si el plazo termina en uno, se recorre al siguiente día hábil. */
-const INHABILES_IMPI: ReadonlySet<string> = new Set(INHABILES_OFICIALES.map((d) => d.fecha));
+/**
+ * Días inhábiles del IMPI: los mismos de Admin → Días inhábiles, para que la auditoría y los plazos de la app coincidan.
+ * Mientras no se hayan leído de la base se usan los oficiales del DOF.
+ */
+let inhabilesImpi: ReadonlySet<string> = new Set(INHABILES_OFICIALES.map((d) => d.fecha));
+export const usarInhabiles = (dias: ReadonlySet<string>) => { inhabilesImpi = dias; };
 
 /** ¿La marca debe presentar declaración de uso a los 3 años? (concedida a partir del 10/08/2018) */
 export const requiereDDU = (concesion: Date) => concesion.getTime() >= REFORMA_DDU.getTime();
@@ -27,7 +30,7 @@ export const requiereDDU = (concesion: Date) => concesion.getTime() >= REFORMA_D
 /** Periodo para presentar la declaración de uso: del 3er aniversario a 3 meses después. null si no aplica. */
 export function ventanaDDU(concesion: Date) {
   if (!requiereDDU(concesion)) return null;
-  return { inicio: sumarMeses(concesion, 36), fin: siguienteHabil(sumarMeses(concesion, 39), INHABILES_IMPI) };
+  return { inicio: sumarMeses(concesion, 36), fin: siguienteHabil(sumarMeses(concesion, 39), inhabilesImpi) };
 }
 
 export const FALTA_VIGENCIA = "Falta vigencia, revisar";
@@ -102,13 +105,13 @@ export function analizarRenovacion(concesion: Date | null, vigencia: Date | null
   return { texto: `Vigente hasta ${f(vence)}`, tono: "verde" };
 }
 
-/** Plazo para contestar un oficio según su tipo. */
+/** Plazo para contestar un oficio según su tipo (los mismos de lib/plazos.ts). */
 export function limiteOficio(tipo: string, notificacion: Date) {
-  if (tipo === "REQ_PAGO") return sumarDiasHabiles(notificacion, 5, SIN_INHABILES);
+  if (tipo === "REQ_PAGO") return sumarDiasHabiles(notificacion, 5, inhabilesImpi);
   if (tipo === "NEGATIVA") return sumarDiasNaturales(notificacion, 30);
-  if (tipo === "CONFIRMA_ACTO") return sumarDiasHabiles(notificacion, 15, SIN_INHABILES);
+  if (tipo === "CONFIRMA_ACTO") return sumarDiasHabiles(notificacion, 15, inhabilesImpi);
   if (tipo === "ALEGATOS") return null; // opcional: no contestarlos no abandona la marca
-  return sumarMeses(notificacion, 4);
+  return siguienteHabil(sumarMeses(notificacion, 4), inhabilesImpi);
 }
 
 export type RevisionOficio = Juicio & { numero: string; vencido: boolean; contestado: boolean };

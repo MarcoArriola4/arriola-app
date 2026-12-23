@@ -1,11 +1,9 @@
-# Respaldo diario de la base: se cifra aquí mismo y se guarda en un repositorio PRIVADO aparte.
-# Apagado mientras no existan los secretos RESPALDO_KEY, RESPALDO_REPO y RESPALDO_TOKEN (solo escritura en ese repositorio).
+# Respaldo de la base: se cifra aquí mismo y se guarda en un repositorio PRIVADO aparte.
+# Solo corre a mano (el respaldo diario automático está apagado a petición del despacho) y no hace nada mientras no existan los secretos RESPALDO_KEY, RESPALDO_REPO y RESPALDO_TOKEN (solo escritura en ese repositorio).
 # Se conservan 30 respaldos diarios y uno por mes durante 12 meses. Para recuperar: scripts/restaurar.ts
-name: Respaldo diario
+name: Respaldo
 
 on:
-  schedule:
-    - cron: "15 9 * * *" # 3:15 a. m. en la Ciudad de México
   workflow_dispatch: {}
 
 concurrency:

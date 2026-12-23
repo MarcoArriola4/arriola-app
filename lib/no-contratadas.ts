@@ -6,6 +6,7 @@ import { normalizarNombre } from "./catalogos";
 import { analizarMarca, aplicarCaducidad, categoriaDe, type MarcaAuditada, type ResultadoAuditoria } from "./marcanet/auditoria";
 import { MarcanetCuotaError, consultarMarcanet } from "./marcanet/consulta";
 import { ultimaActualizacion } from "./marcanet/sincronizar";
+import { cargarInhabiles } from "./inhabiles";
 import { ESTATUS, estatusDeAuditada, type IdEstatus } from "./estatus";
 
 export const SEGUIMIENTOS: Record<string, { txt: string; cls: string }> = {
@@ -184,6 +185,7 @@ export async function actualizarNoContratada(db: PrismaClient, id: string, autor
   if (!m.expediente) return { ok: false, mensaje: "No tiene un número de expediente claro" };
   try {
     const r = await consultarMarcanet(m.expediente, { tipo: m.tipoSolicitud ?? undefined, registro: m.registro, denominacion: m.denominacion });
+    await cargarInhabiles(db);
     const a = analizarMarca(r);
     const u = ultimaActualizacion(r);
     await db.$transaction(async (tx) => {

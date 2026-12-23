@@ -1,4 +1,5 @@
 import type { PrismaClient } from "@prisma/client";
+import { usarInhabiles } from "./cumplimiento";
 import { db as dbDefault } from "./db";
 import { INHABILES_OFICIALES } from "./inhabiles-oficiales";
 import { plazosDeOficio, type Inhabiles } from "./plazos";
@@ -12,7 +13,9 @@ export async function cargarInhabiles(db: PrismaClient = dbDefault): Promise<Inh
     });
     filas = await db.diaInhabil.findMany({ select: { fecha: true } });
   }
-  return new Set(filas.map((f) => f.fecha.toISOString().slice(0, 10)));
+  const dias = new Set(filas.map((f) => f.fecha.toISOString().slice(0, 10)));
+  usarInhabiles(dias);
+  return dias;
 }
 
 /** Recalcula los plazos de todos los oficios cuya fecha límite no se escribió a mano. */
