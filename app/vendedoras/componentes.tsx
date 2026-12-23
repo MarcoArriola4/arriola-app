@@ -1,10 +1,11 @@
 "use client";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, useTransition } from "react";
-import { Bell, CalendarClock, Check, CircleDollarSign, History, MessageCircle, NotebookPen, Pencil, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { Bell, CalendarClock, Check, CircleDollarSign, History, MessageCircle, NotebookPen, Pencil, Phone, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import { ChipCanal, FormRegistro, ListaRegistros, RESULTADOS_UI, enDias, fmt, txtRes, type RegistroVista } from "@/components/registros-contacto";
 import { CamposVenta, SERVICIOS, aFormData, type DatosVenta } from "@/components/campos-venta";
-import { agregarContactoPropio, borrarNota, crearNota, editarNota, editarRegistro, editarVenta, guardarObservaciones, marcarNota, registrarLlamada, registrarVenta } from "./actions";
+import { digitosTel, enlaceWhats } from "@/lib/telefono";
+import { agregarContactoPropio, borrarNota, crearNota, editarNota, editarRegistro, editarVenta, guardarObservaciones, marcarNota, ponerFecha, registrarLlamada, registrarVenta } from "./actions";
 
 export type LeadVista = {
   id: string; nombre: string; telefono: string; email: string | null; nota: string | null; estado: string; cotizacion: boolean;
@@ -23,15 +24,17 @@ const ESTADOS_VENTA: Record<string, { txt: string; cls: string }> = {
 const CERRADOS_UI = ["VENDIDO", "NO_INTERESA", "SIN_CONTACTO"];
 
 /** Tarjeta de un contacto. `numero`: su lugar fijo en la lista del día; `siguiente`: el próximo por llamar. */
-export function TarjetaLead({ l, numero, siguiente }: { l: LeadVista; numero?: number; siguiente?: boolean }) {
-  const [abierto, setAbierto] = useState<"" | "nuevo" | "whats" | "historial">("");
+export function TarjetaLead({ l, numero, siguiente, atraso }: { l: LeadVista; numero?: number; siguiente?: boolean; atraso?: string }) {
+  const [abierto, setAbierto] = useState<"" | "nuevo" | "whats" | "historial" | "fecha">("");
+  const tel = digitosTel(l.telefono);
+  const whats = enlaceWhats(l.telefono);
   const esperandoWhats = l.canal === "WHATSAPP" && !l.contestoPor && !CERRADOS_UI.includes(l.estado);
   const estado = RESULTADOS_UI[l.estado];
   const vencido = l.volverLlamar && new Date(l.volverLlamar) <= new Date();
   const trabajado = numero != null && l.estado !== "PENDIENTE";
 
   return (
-    <li className={`card overflow-hidden ${siguiente ? "border-marca ring-2 ring-marca/40" : vencido ? "border-amber-300 ring-1 ring-amber-200" : ""} ${trabajado && abierto === "" ? "opacity-70" : ""}`}>
+    <li className={`card overflow-hidden ${siguiente ? "border-marca ring-2 ring-marca/40" : atraso ? "border-red-300 ring-1 ring-red-200" : vencido ? "border-amber-300 ring-1 ring-amber-200" : ""} ${trabajado && abierto === "" ? "opacity-70" : ""}`}>
       <div className="flex flex-wrap items-start gap-x-3 gap-y-2 px-4 py-3">
         {numero != null && (
           <span className={`cifra flex h-8 min-w-8 shrink-0 items-center justify-center rounded-full px-1.5 text-sm font-semibold ${trabajado ? "bg-marca-claro text-marca-oscuro" : siguiente ? "bg-marca text-white" : "bg-black/[0.06] text-neutral-600"}`} aria-label={`Contacto número ${numero}`}>
@@ -39,6 +42,7 @@ export function TarjetaLead({ l, numero, siguiente }: { l: LeadVista; numero?: n
           </span>
         )}
         <div className="min-w-0 flex-1 basis-56">
+          {atraso && <p className="text-xs font-semibold text-red-700">{atraso}</p>}
           {siguiente && <p className="text-[11px] font-semibold uppercase tracking-wide text-marca-oscuro">Siguiente por llamar · #{numero}</p>}
           <p className="font-semibold">{trabajado && <span className="cifra mr-1 text-neutral-400">#{numero}</span>}{l.nombre}</p>
           <p className="text-sm text-neutral-600">{l.telefono || "Sin teléfono"}{l.email && <span className="text-neutral-400"> · {l.email}</span>}</p>
@@ -66,6 +70,13 @@ export function TarjetaLead({ l, numero, siguiente }: { l: LeadVista; numero?: n
           )}
         </div>
       </div>
+      <div className="grid grid-cols-2 gap-2 border-t border-linea px-4 py-3 sm:grid-cols-4">
+        {tel.length >= 8 ? <a href={`tel:${tel}`} className="btn min-h-11 justify-center"><Phone size={16} aria-hidden /> Llamar</a> : <span className="flex min-h-11 items-center justify-center rounded-lg bg-black/[0.03] text-xs text-neutral-400">Sin teléfono</span>}
+        {whats ? <a href={whats} target="_blank" rel="noreferrer" className="btn min-h-11 justify-center"><MessageCircle size={16} aria-hidden /> WhatsApp</a> : <span className="flex min-h-11 items-center justify-center rounded-lg bg-black/[0.03] text-xs text-neutral-400">Sin WhatsApp</span>}
+        <button type="button" onClick={() => setAbierto(abierto === "nuevo" ? "" : "nuevo")} aria-expanded={abierto === "nuevo"} className="btn-marca min-h-11 justify-center">{abierto === "nuevo" ? "Cerrar" : "Registrar resultado"}</button>
+        {!CERRADOS_UI.includes(l.estado) && <button type="button" onClick={() => setAbierto(abierto === "fecha" ? "" : "fecha")} aria-expanded={abierto === "fecha"} className="btn min-h-11 justify-center"><CalendarClock size={16} aria-hidden /> {l.volverLlamar ? "Cambiar fecha" : "Próxima fecha"}</button>}
+      </div>
+      {abierto === "fecha" && <FormFecha id={l.id} actual={l.volverLlamar} listo={() => setAbierto("")} />}
       <Observaciones id={l.id} valor={l.observaciones} />
       <div className="flex flex-wrap items-center gap-2 border-t border-linea bg-black/[0.015] px-4 py-2.5">
         {l.registros.length > 0 && (
@@ -85,7 +96,6 @@ export function TarjetaLead({ l, numero, siguiente }: { l: LeadVista; numero?: n
               <MessageCircle size={15} aria-hidden /> {abierto === "whats" ? "Cerrar" : "Ya respondió el WhatsApp"}
             </button>
           )}
-          <button onClick={() => setAbierto(abierto === "nuevo" ? "" : "nuevo")} className="btn-marca min-h-10">{abierto === "nuevo" ? "Cerrar" : "Registrar llamada o WhatsApp"}</button>
         </span>
       </div>
       {abierto === "nuevo" && (
@@ -116,6 +126,21 @@ export function TarjetaLead({ l, numero, siguiente }: { l: LeadVista; numero?: n
         </div>
       )}
     </li>
+  );
+}
+
+/** Próxima fecha para contactarlo (deja de estar atrasado). */
+function FormFecha({ id, actual, listo }: { id: string; actual: string | null; listo: () => void }) {
+  const router = useRouter();
+  const [cuando, setCuando] = useState(actual && new Date(actual) > new Date() ? aLocalMx(actual) : enDias(1));
+  const [error, setError] = useState("");
+  const [pendiente, iniciar] = useTransition();
+  return (
+    <form action={() => iniciar(async () => { setError(""); try { const r = await ponerFecha(id, cuando); if (!r.ok) return setError(r.error); listo(); router.refresh(); } catch { setError("No hay conexión o tu sesión se cerró. Recarga la página."); } })} className="space-y-2 border-t border-linea px-4 py-3">
+      <label className="block"><span className="label">¿Cuándo lo vuelves a contactar?</span><input type="datetime-local" required value={cuando} onChange={(e) => setCuando(e.target.value)} className="input min-h-11" /></label>
+      <div className="flex flex-wrap gap-2">{([["Mañana", 1], ["En 3 días", 3], ["En una semana", 7]] as const).map(([t, n]) => <button key={t} type="button" onClick={() => setCuando(enDias(n))} className="min-h-10 rounded-lg bg-black/[0.05] px-3 text-xs font-medium text-neutral-700">{t}</button>)}<button disabled={pendiente} className="btn-primario ml-auto min-h-10">{pendiente ? "Guardando…" : "Guardar fecha"}</button></div>
+      {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
+    </form>
   );
 }
 

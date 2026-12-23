@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { cache } from "react";
 import { db } from "./db";
 import { listaPermisos, type Permiso } from "./permisos";
+import { esSesionPanel } from "./sesion";
 
 const COOKIE = "arriola_sesion";
 const secret = () => new TextEncoder().encode(process.env.AUTH_SECRET);
@@ -23,7 +24,7 @@ export async function leerToken(token?: string): Promise<Sesion | null> {
   if (!token) return null;
   try {
     const { payload } = await jwtVerify(token, secret());
-    return payload as unknown as Sesion;
+    return esSesionPanel(payload) ? (payload as unknown as Sesion) : null;
   } catch {
     return null;
   }

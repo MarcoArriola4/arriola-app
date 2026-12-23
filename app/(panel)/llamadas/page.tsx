@@ -4,6 +4,7 @@ import { requerirAdmin } from "@/lib/auth";
 import { Encabezado, Vacio } from "@/components/ui";
 import { CERRADOS, CONTACTOS_POR_DIA, RESULTADOS, diaMx, estadoLead, fmtMx, metricas, rangoDia, txtResultado } from "@/lib/vendedoras";
 import { ChipCanal, type RegistroVista } from "@/components/registros-contacto";
+import { Cargas, CasillaContacto, SeleccionContactos } from "./contactos";
 import { Accesos, ActualizarSolo, AsignarContactos, EditarContacto, QuitarContacto, RegistrosAdmin, RegistrosContacto } from "./componentes";
 
 export const metadata = { title: "Panel Vendedoras" };
@@ -67,6 +68,20 @@ export default async function ReporteLlamadas({ searchParams }: { searchParams: 
     .filter((r) => r.llamadas || r.whats || r.asignados);
 
   const nombreDe = new Map(vendedoras.map((x) => [x.id, x.nombre]));
+  // Bloques de «seleccionar todos»: todos los contactos de una vendedora en un día (no solo los que caben en la tabla)
+  const [paraBloques, cargas] = await Promise.all([
+    db.lead.findMany({ where: deQuien, select: { id: true, vendedoraId: true, asignadoEl: true }, orderBy: { asignadoEl: "desc" } }),
+    db.cargaContactos.findMany({ where: deQuien, include: { _count: { select: { leads: true } } }, orderBy: { creado: "desc" }, take: 15 }),
+  ]);
+  const porBloque = new Map<string, { clave: string; txt: string; ids: string[] }>();
+  for (const l of paraBloques) {
+    const d = diaMx(l.asignadoEl);
+    const clave = `${l.vendedoraId}|${d}`;
+    const b = porBloque.get(clave) ?? { clave, txt: `${nombreDe.get(l.vendedoraId)} · ${d.split("-").reverse().join("/")}`, ids: [] };
+    b.ids.push(l.id);
+    porBloque.set(clave, b);
+  }
+  const bloques = [...porBloque.values()].slice(0, 90);
   const listaVendedoras = vendedoras.map((x) => ({ id: x.id, nombre: x.activa ? x.nombre : `${x.nombre} (sin acceso)` }));
   const datosDe = (c: { nombre: string; telefono: string; marca: string | null; expediente: string | null; email: string | null; estatus: string | null; observaciones: string | null; nota: string | null; vendedoraId: string; asignadoEl: Date }) => ({
     nombre: c.nombre, telefono: c.telefono, marca: c.marca ?? "", expediente: c.expediente ?? "", email: c.email ?? "", estatus: c.estatus ?? "",
@@ -312,14 +327,16 @@ export default async function ReporteLlamadas({ searchParams }: { searchParams: 
           {sp.q && <Link href={url({ q: undefined })} className="btn min-h-9">Quitar búsqueda</Link>}
         </form>
         {contactos.length === 0 ? <Vacio>Sin contactos.</Vacio> : (
+          <SeleccionContactos bloques={bloques}>
           <div className="max-h-[560px] overflow-y-auto">
             <table className="w-full min-w-[1000px] text-xs">
-              <thead className="sticky top-0 border-b border-linea bg-white"><tr><th className="th">Cliente</th><th className="th">Marca / exp.</th><th className="th">Estatus (Excel)</th><th className="th">Resultado</th><th className="th">Lo que dijo</th><th className="th">Observaciones</th><th className="th">Volver a contactar</th>{!filtro && <th className="th">Vendedora</th>}<th className="th"><span className="sr-only">Acciones</span></th></tr></thead>
+              <thead className="sticky top-0 border-b border-linea bg-white"><tr><th className="th"><span className="sr-only">Seleccionar</span></th><th className="th">Cliente</th><th className="th">Marca / exp.</th><th className="th">Estatus (Excel)</th><th className="th">Resultado</th><th className="th">Lo que dijo</th><th className="th">Observaciones</th><th className="th">Volver a contactar</th>{!filtro && <th className="th">Vendedora</th>}<th className="th"><span className="sr-only">Acciones</span></th></tr></thead>
               <tbody className="divide-y divide-black/5">
                 {contactos.map((c) => {
                   const e = estadoLead(c.estado);
                   return (
                     <tr key={c.id}>
+                      <td className="td"><CasillaContacto id={c.id} nombre={c.nombre} /></td>
                       <td className="td"><p className="font-medium">{c.nombre}</p><p className="text-neutral-500">{c.telefono}</p></td>
                       <td className="td">{c.marca ?? "—"}{c.expediente && <p className="text-neutral-500">Exp. {c.expediente}</p>}</td>
                       <td className="td text-neutral-600">{c.estatus ?? "—"}</td>
@@ -345,11 +362,13 @@ export default async function ReporteLlamadas({ searchParams }: { searchParams: 
               </tbody>
             </table>
           </div>
+          </SeleccionContactos>
         )}
       </section>
 
       <div className="grid gap-6 lg:grid-cols-2">
         <AsignarContactos vendedoras={vendedoras.filter((x) => x.activa).map((x) => ({ id: x.id, nombre: x.nombre }))} hoy={hoy} />
+        <Cargas cargas={cargas.map((c) => ({ id: c.id, vendedora: nombreDe.get(c.vendedoraId) ?? "", dia: diaMx(c.dia).split("-").reverse().join("/"), subida: fmtMx(c.creado), origen: c.origen, autor: c.autor, cuantos: c.cuantos, quedan: c._count.leads }))} />
         <Accesos vendedoras={vendedoras.map((x) => ({ id: x.id, nombre: x.nombre, activa: x.activa, contactos: x._count.leads, nombreVentas: x.nombreVentas }))} />
       </div>
     </>

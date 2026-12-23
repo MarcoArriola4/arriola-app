@@ -3,7 +3,7 @@ import { useState, useTransition } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { Copy, Eye, EyeOff, KeyRound, Pencil, RefreshCw, Trash2, Users, X } from "lucide-react";
-import { buscarClientes, eliminarCliente, unirClientes, eliminarExpediente, marcarDesistio, marcarJuicioNulidad, actualizarCliente, actualizarDesdeMarcanet, actualizarExpediente, cambiarEtapa, unirExpedientes, type ResultadoEdicion, crearServicio, editarServicio, eliminarServicio, guardarCredenciales, registrarAbono, verPasswordImpi } from "@/app/actions";
+import { buscarClientes, eliminarCliente, unirClientes, eliminarExpediente, marcarDesistio, marcarJuicioNulidad, actualizarCliente, actualizarDesdeMarcanet, actualizarExpediente, unirExpedientes, type ResultadoEdicion, crearServicio, editarServicio, eliminarServicio, guardarCredenciales, registrarAbono, verPasswordImpi } from "@/app/actions";
 import { BANCOS, TIPOS_SERVICIO } from "@/lib/catalogos";
 
 export function AccesoImpi({ expedienteId, usuario, tienePassword }: { expedienteId: string; usuario: string | null; tienePassword: boolean }) {
@@ -125,7 +125,7 @@ export function EditarExpediente({ e, etapas, tipos }: { e: Datos; etapas: Recor
       <L t="Denominación"><input name="denominacion" defaultValue={e.denominacion} className="input" required /></L>
       <div className="grid grid-cols-2 gap-2">
         <L t="Tipo"><select name="tipo" defaultValue={e.tipo} className="input">{Object.entries(tipos).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></L>
-        <L t="Etapa"><select name="etapa" defaultValue={e.etapa} className="input">{Object.entries(etapas).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></L>
+        <L t="Estatus"><select name="etapa" defaultValue={e.etapa} className="input">{Object.entries(etapas).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></L>
         <L t="No. expediente"><input name="numeroExpediente" defaultValue={e.numeroExpediente ?? ""} className="input" /></L>
         <L t="No. registro"><input name="numeroRegistro" defaultValue={e.numeroRegistro ?? ""} className="input" /></L>
         <L t="Presentación"><input type="date" name="fechaPresentacion" defaultValue={e.fechaPresentacion} className="input" /></L>
@@ -231,7 +231,7 @@ export function EditarServicio({ s }: { s: ServicioEditable }) {
             <div className="flex items-center justify-between pt-1">
               <button
                 type="submit"
-                formAction={async (f) => { if (confirm("¿Eliminar este cobro? No se puede deshacer.")) { await eliminarServicio(f); setAbierto(false); } }}
+                formAction={async (f) => { if (confirm("¿Eliminar este cobro? Se va a la papelera.")) { await eliminarServicio(f); setAbierto(false); } }}
                 className="inline-flex items-center gap-1 text-sm text-red-600 hover:underline"
               >
                 <Trash2 size={14} /> Eliminar
@@ -315,39 +315,6 @@ export function BotonMarcanet({ expedienteId }: { expedienteId: string }) {
   );
 }
 
-const COLOR_ETAPA: Record<string, string> = {
-  POR_PRESENTAR: "bg-neutral-100 text-neutral-700",
-  EN_TRAMITE: "bg-sky-50 text-sky-800",
-  CON_OFICIO: "bg-amber-50 text-amber-800",
-  CONCEDIDA: "bg-marca-claro text-marca-oscuro",
-  NEGATIVA: "bg-red-50 text-red-800",
-  EN_JUICIO: "bg-violet-50 text-violet-800",
-  ABANDONADA: "bg-neutral-100 text-neutral-500",
-};
-
-/** Solo admin: cambia el estatus de la marca desde el mismo encabezado. */
-export function CambiarEtapa({ expedienteId, etapa, etapas }: { expedienteId: string; etapa: string; etapas: Record<string, string> }) {
-  const [valor, setValor] = useState(etapa);
-  const [guardando, setGuardando] = useState(false);
-  return (
-    <select
-      value={valor}
-      disabled={guardando}
-      title="Cambiar estatus"
-      onChange={async (ev) => {
-        const nuevo = ev.target.value;
-        setValor(nuevo);
-        setGuardando(true);
-        await cambiarEtapa(expedienteId, nuevo);
-        setGuardando(false);
-      }}
-      className={`w-auto max-w-max cursor-pointer rounded-md border-0 py-0.5 pl-2 pr-7 text-xs font-medium ring-1 ring-black/10 ${COLOR_ETAPA[valor] ?? ""} ${guardando ? "opacity-60" : ""}`}
-    >
-      {Object.entries(etapas).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-    </select>
-  );
-}
-
 /** Botón rojo "Ya no quiere continuar": la marca queda abandonada (ya no es nuestro cliente). Se puede deshacer. */
 export function YaNoContinua({ expedienteId, denominacion, activo }: { expedienteId: string; denominacion: string; activo: boolean }) {
   const [pendiente, iniciar] = useTransition();
@@ -414,7 +381,7 @@ export function EliminarMarca({ expedienteId, denominacion, cobros }: { expedien
       type="button"
       disabled={pendiente}
       onClick={() => {
-        const aviso = `¿Eliminar la marca "${denominacion}"?\n\nSe borran también ${cobros} cobro(s), sus oficios y su historial. No se puede deshacer y no se volverá a crear al importar el Excel.`;
+        const aviso = `¿Eliminar la marca "${denominacion}"?\n\nSe va a la papelera con ${cobros} cobro(s), sus oficios y su historial; el administrador la puede restaurar. Mientras tanto no se vuelve a crear al importar el Excel.`;
         if (!confirm(aviso)) return;
         if (prompt(`Para confirmar escribe ELIMINAR`)?.trim().toUpperCase() !== "ELIMINAR") return;
         iniciar(async () => {
@@ -461,7 +428,7 @@ export function HerramientasCliente({ c, marcas }: { c: { id: string; nombre: st
                     <button
                       disabled={pendiente}
                       onClick={() => {
-                        if (!confirm(`¿Unir «${c.nombre}» con «${x.nombre}»?\n\nSe queda «${x.nombre}» con todas las marcas de ambos. «${c.nombre}» se elimina. No se puede deshacer.`)) return;
+                        if (!confirm(`¿Unir «${c.nombre}» con «${x.nombre}»?\n\nSe queda «${x.nombre}» con todas las marcas de ambos. «${c.nombre}» se va a la papelera.`)) return;
                         iniciar(async () => {
                           const r = await unirClientes(c.id, x.id);
                           if (r.ok) router.push(`/clientes/${x.id}`);
@@ -485,7 +452,7 @@ export function HerramientasCliente({ c, marcas }: { c: { id: string; nombre: st
               <button
                 disabled={pendiente || marcas > 0}
                 onClick={() => {
-                  if (!confirm(`¿Eliminar el cliente «${c.nombre}»? No se puede deshacer.`)) return;
+                  if (!confirm(`¿Eliminar el cliente «${c.nombre}»? Se va a la papelera.`)) return;
                   iniciar(async () => {
                     const r = await eliminarCliente(c.id);
                     if (r.ok) router.push("/clientes");

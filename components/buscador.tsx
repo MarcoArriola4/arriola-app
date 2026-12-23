@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Search, User } from "lucide-react";
 import { buscarGlobal, type ResultadoBusqueda } from "@/app/actions";
-import { ETAPAS } from "@/lib/catalogos";
 
 export function Buscador() {
   const router = useRouter();
@@ -40,7 +39,7 @@ export function Buscador() {
   const ir = (r: ResultadoBusqueda) => {
     setAbierto(false);
     setQ("");
-    router.push(`/clientes/${r.clienteId}${r.expedienteId ? `?marca=${r.expedienteId}` : ""}`);
+    router.push(`/clientes/${r.clienteId}${r.expedienteId ? `?marca=${r.expedienteId}` : r.noContratada ? "?ver=no-contratadas" : ""}`);
   };
 
   return (
@@ -67,7 +66,7 @@ export function Buscador() {
           {!cargando && res.length === 0 && <p className="px-3 py-4 text-sm text-neutral-400">Sin resultados para “{q}”.</p>}
           {res.map((r, i) => (
             <button
-              key={`${r.clienteId}-${r.expedienteId}`}
+              key={`${r.clienteId}-${r.expedienteId ?? r.numeroExpediente}`}
               onMouseEnter={() => setActivo(i)}
               onClick={() => ir(r)}
               className={`flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left ${i === activo ? "bg-marca-claro" : ""}`}
@@ -88,7 +87,7 @@ export function Buscador() {
                 )}
                 <span className="block text-[11px] text-neutral-400">
                   {r.marcas === 1 ? "Solo tiene esta marca" : `Tiene ${r.marcas} marcas`}
-                  {r.etapa && ` · ${ETAPAS[r.etapa]}`}
+                  {r.estatus && ` · ${r.estatus}`}
                 </span>
               </span>
             </button>

@@ -3,7 +3,8 @@ import bcrypt from "bcryptjs";
 import { revalidatePath } from "next/cache";
 import { db } from "@/lib/db";
 import { requerirAdmin } from "@/lib/auth";
-import { intentar, rangoDia, type Resultado } from "@/lib/vendedoras";
+import { diaMx, fmtMx, intentar, rangoDia, type Resultado } from "@/lib/vendedoras";
+import { eliminar } from "@/lib/papelera";
 import { borrarRegistro, corregirRegistro } from "@/lib/vendedoras-registros";
 import { leerExcelContactos, leerTextoContactos, type Lectura } from "@/lib/vendedoras-excel";
 
@@ -50,16 +51,16 @@ export async function activarVendedora(id: string, activa: boolean): Promise<Res
 /** Eliminar el acceso por completo: solo si no tiene contactos ni llamadas (si tiene, se le quita el acceso). */
 export async function eliminarVendedora(id: string): Promise<Resultado> {
   return intentar(async () => {
-    await requerirAdmin();
-    const v = await db.vendedora.findUniqueOrThrow({ where: { id }, select: { _count: { select: { leads: true, llamadas: true, ventas: true } } } });
+    const admin = await requerirAdmin();
+    const v = await db.vendedora.findUniqueOrThrow({ where: { id }, select: { nombre: true, _count: { select: { leads: true, llamadas: true, ventas: true } } } });
     if (v._count.leads || v._count.llamadas || v._count.ventas) throw new Error("Tiene contactos o llamadas registradas: mejor quítale el acceso para conservar su historial");
-    await db.vendedora.delete({ where: { id } });
+    await eliminar(db, [{ modelo: "Vendedora", ids: [id] }], { tipo: "VENDEDORA", titulo: v.nombre, autor: admin.nombre });
     refrescar();
   }, () => "Vendedora eliminada");
 }
 
 /** Guarda los contactos leídos para la vendedora y el día elegidos. */
-async function guardarContactos(vendedoraId: string, dia: string, l: Lectura) {
+async function guardarContactos(vendedoraId: string, dia: string, l: Lectura, origen: "EXCEL" | "PEGADO", autor: string) {
   if (!vendedoraId || !(await db.vendedora.findUnique({ where: { id: vendedoraId }, select: { id: true } }))) throw new Error("Elige la vendedora");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dia)) throw new Error("Elige el día");
   if (!l.contactos.length) throw new Error("No encontré contactos. Revisa que cada contacto tenga al menos su nombre (Cliente) y su teléfono.");
@@ -67,7 +68,11 @@ async function guardarContactos(vendedoraId: string, dia: string, l: Lectura) {
   // Orden fijo (el del Excel), a continuación de los que ya tenga ese día
   const ultimo = await db.lead.aggregate({ where: { vendedoraId, asignadoEl }, _max: { orden: true }, _count: true });
   const desde = Math.max(ultimo._max.orden ?? 0, ultimo._count);
-  await db.lead.createMany({ data: l.contactos.map((c, i) => ({ ...c, vendedoraId, asignadoEl, orden: desde + i + 1 })) });
+  // La carga queda identificada: se puede deshacer completa
+  await db.$transaction(async (tx) => {
+    const carga = await tx.cargaContactos.create({ data: { vendedoraId, dia: asignadoEl, cuantos: l.contactos.length, origen, autor } });
+    await tx.lead.createMany({ data: l.contactos.map((c, i) => ({ ...c, vendedoraId, asignadoEl, orden: desde + i + 1, cargaId: carga.id })) });
+  });
   refrescar();
   return { asignados: l.contactos.length, sinTelefono: l.sinTelefono };
 }
@@ -80,32 +85,81 @@ const aviso = (r: { asignados: number; sinTelefono: number } | void) =>
  */
 export async function asignarContactos(vendedoraId: string, dia: string, texto: string): Promise<Resultado<{ asignados: number; sinTelefono: number }>> {
   return intentar(async () => {
-    await requerirAdmin();
-    return guardarContactos(vendedoraId, dia, leerTextoContactos(texto));
+    const admin = await requerirAdmin();
+    return guardarContactos(vendedoraId, dia, leerTextoContactos(texto), "PEGADO", admin.nombre);
   }, aviso);
 }
 
 /** Subir el Excel (.xlsx) de contactos del día para una vendedora. */
 export async function subirExcelContactos(form: FormData): Promise<Resultado<{ asignados: number; sinTelefono: number }>> {
   return intentar(async () => {
-    await requerirAdmin();
+    const admin = await requerirAdmin();
     const archivo = form.get("archivo");
     if (!(archivo instanceof File) || archivo.size === 0) throw new Error("Elige el archivo de Excel");
     if (!/\.xlsx$/i.test(archivo.name)) throw new Error("El archivo debe ser de Excel (.xlsx). Si es .xls o .csv, ábrelo en Excel y guárdalo como «Libro de Excel (.xlsx)».");
     if (archivo.size > 8 * 1024 * 1024) throw new Error("El archivo es muy grande (máx. 8 MB)");
-    return guardarContactos(String(form.get("vendedoraId") ?? ""), String(form.get("dia") ?? ""), await leerExcelContactos(await archivo.arrayBuffer()));
+    return guardarContactos(String(form.get("vendedoraId") ?? ""), String(form.get("dia") ?? ""), await leerExcelContactos(await archivo.arrayBuffer()), "EXCEL", admin.nombre);
   }, aviso);
+}
+
+/** Manda contactos a la papelera con todas sus llamadas. Sus ventas reportadas se conservan (solo se desligan). */
+async function quitarLeads(ids: string[], autor: string, titulo?: string, tipo = "CONTACTO") {
+  const leads = await db.lead.findMany({ where: { id: { in: ids } }, select: { id: true, nombre: true, asignadoEl: true, vendedora: { select: { nombre: true } } } });
+  if (!leads.length) throw new Error("Esos contactos ya no existen. Recarga la página.");
+  const de = [...new Set(leads.map((l) => l.vendedora.nombre))].join(", ");
+  await eliminar(db, [{ modelo: "Lead", ids: leads.map((l) => l.id) }], {
+    tipo, titulo: titulo ?? (leads.length === 1 ? leads[0].nombre : `${leads.length} contactos de ${de}`), detalle: `De ${de} · asignado el ${diaMx(leads[0].asignadoEl)}`, autor,
+  });
+  refrescar();
+  return { n: leads.length };
 }
 
 /** Eliminar un contacto asignado (también sus llamadas registradas). */
 export async function quitarContacto(id: string): Promise<Resultado> {
   return intentar(async () => {
-    await requerirAdmin();
-    const l = await db.lead.findUnique({ where: { id }, select: { id: true } });
-    if (!l) throw new Error("Ese contacto ya no existe");
-    await db.lead.delete({ where: { id } });
+    const admin = await requerirAdmin();
+    await quitarLeads([id], admin.nombre);
+  }, () => "Contacto en la papelera");
+}
+
+/** Cuántas llamadas y ventas tienen: se avisa antes de eliminar. */
+export async function resumenDeContactos(ids: string[]) {
+  await requerirAdmin();
+  const [contactos, llamadas, ventas] = await Promise.all([
+    db.lead.count({ where: { id: { in: ids } } }), db.llamada.count({ where: { leadId: { in: ids } } }),
+    db.ventaVendedora.findMany({ where: { leadId: { in: ids } }, select: { clienteNombre: true, estado: true } }),
+  ]);
+  return { contactos, llamadas, ventas: ventas.map((v) => ({ cliente: v.clienteNombre, estado: v.estado })) };
+}
+
+/** Eliminar varios contactos seleccionados. */
+export async function quitarContactos(ids: string[]): Promise<Resultado<{ n: number }>> {
+  return intentar(async () => {
+    const admin = await requerirAdmin();
+    if (!ids.length) throw new Error("Selecciona al menos un contacto");
+    return quitarLeads(ids, admin.nombre);
+  }, (r) => `${r?.n ?? 0} contactos en la papelera`);
+}
+
+/** Los contactos que siguen de una carga (para avisar antes de deshacerla). */
+export async function contactosDeCarga(cargaId: string) {
+  await requerirAdmin();
+  const ids = (await db.lead.findMany({ where: { cargaId }, select: { id: true } })).map((l) => l.id);
+  return { ids, ...(await resumenDeContactos(ids)) };
+}
+
+/** Deshacer una carga completa (Excel o pegado): todos sus contactos y la carga van juntos a la papelera. */
+export async function deshacerCarga(cargaId: string): Promise<Resultado<{ n: number }>> {
+  return intentar(async () => {
+    const admin = await requerirAdmin();
+    const c = await db.cargaContactos.findUnique({ where: { id: cargaId }, include: { vendedora: { select: { nombre: true } }, leads: { select: { id: true } } } });
+    if (!c) throw new Error("Esa carga ya no existe");
+    await eliminar(db, [{ modelo: "CargaContactos", ids: [c.id] }, { modelo: "Lead", ids: c.leads.map((l) => l.id) }], {
+      tipo: "CARGA", titulo: `Carga de ${c.leads.length} contactos de ${c.vendedora.nombre}`, detalle: `Para el ${diaMx(c.dia)} · subida el ${fmtMx(c.creado)}`, autor: admin.nombre,
+    });
     refrescar();
-  }, () => "Contacto eliminado");
+    return { n: c.leads.length };
+  }, (r) => `Carga deshecha: ${r?.n ?? 0} contactos en la papelera`);
 }
 
 export type DatosContacto = {
@@ -148,8 +202,8 @@ export async function editarRegistroAdmin(id: string, form: FormData): Promise<R
 /** Borrar un registro equivocado (el contacto se conserva y se recalcula su estado). */
 export async function eliminarRegistroAdmin(id: string): Promise<Resultado> {
   return intentar(async () => {
-    await requerirAdmin();
-    await borrarRegistro(id);
+    const admin = await requerirAdmin();
+    await borrarRegistro(id, admin.nombre);
     refrescar();
   }, () => "Registro eliminado");
 }

@@ -6,6 +6,8 @@ import { db } from "@/lib/db";
 import { CERRADOS, cerrarSesionVendedora, crearSesionVendedora, fechaHoraLocalMx, intentar, panelDe, requerirVendedora, type Resultado } from "@/lib/vendedoras";
 import { corregirRegistro, leerRegistro } from "@/lib/vendedoras-registros";
 import { leerVenta } from "@/lib/ventas-vendedoras";
+import { eliminar } from "@/lib/papelera";
+import { reflejarResultado } from "@/lib/no-contratadas";
 
 const MAX_INTENTOS = 5;
 const VENTANA_MS = 15 * 60 * 1000;
@@ -65,6 +67,8 @@ export async function registrarLlamada(form: FormData): Promise<Resultado> {
         },
       }),
     ]);
+    // Si es una marca «no contratada» del Reporte 2, su seguimiento se actualiza en el panel del administrador
+    await reflejarResultado(db, { expediente: lead.expediente, resultado: d.resultado, comentario: d.comentario, autora: v.nombre });
     revalidatePath("/vendedoras", "layout");
     revalidatePath("/llamadas");
   }, () => "Guardado");
@@ -88,6 +92,20 @@ export async function guardarObservaciones(leadId: string, texto: string): Promi
     if (!r.count) throw new Error("Este contacto ya no está en tu lista");
     revalidatePath("/llamadas");
   });
+}
+
+/** Poner (o cambiar) la próxima fecha de un contacto, sin registrar una llamada. */
+export async function ponerFecha(leadId: string, cuando: string): Promise<Resultado> {
+  return intentar(async () => {
+    const v = await requerirVendedora();
+    const fecha = fechaHoraLocalMx(cuando);
+    if (!fecha) throw new Error("Elige la fecha y la hora");
+    if (fecha <= new Date()) throw new Error("Elige una fecha que todavía no pase");
+    const r = await db.lead.updateMany({ where: { id: leadId, vendedoraId: v.id, estado: { notIn: CERRADOS } }, data: { volverLlamar: fecha } });
+    if (!r.count) throw new Error("Este contacto ya no está en tu lista. Recarga la página.");
+    revalidatePath("/vendedoras", "layout");
+    revalidatePath("/llamadas");
+  }, () => "Fecha guardada");
 }
 
 /** Agregar un contacto que consiguió la vendedora (queda para hoy). */
@@ -176,8 +194,8 @@ export async function marcarNota(id: string, hecha: boolean): Promise<Resultado>
 export async function borrarNota(id: string): Promise<Resultado> {
   return intentar(async () => {
     const v = await requerirVendedora();
-    const r = await db.notaVendedora.deleteMany({ where: { id, vendedoraId: v.id } });
-    if (!r.count) throw new Error("Esta nota ya no existe");
+    if (!(await db.notaVendedora.count({ where: { id, vendedoraId: v.id } }))) throw new Error("Esta nota ya no existe");
+    await eliminar(db, [{ modelo: "NotaVendedora", ids: [id] }], { tipo: "PERSONAL", titulo: `Nota de ${v.nombre}`, autor: v.nombre });
     revalidatePath("/vendedoras", "layout");
   }, () => "Nota borrada");
 }

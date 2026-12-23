@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { salir } from "../login/actions";
 import { Nav } from "@/components/nav";
 import { Buscador } from "@/components/buscador";
+import { Impulso } from "@/components/impulso";
 import { AvisoRecordatorios } from "@/components/aviso-recordatorios";
 
 export default async function PanelLayout({ children }: { children: React.ReactNode }) {
@@ -48,6 +49,7 @@ export default async function PanelLayout({ children }: { children: React.ReactN
         )}
         <main className="animate-aparecer mx-auto w-full max-w-[1500px] px-4 py-6 md:px-8 md:py-8 print:p-0">{children}</main>
         <AvisoRecordatorios />
+        <Impulso />
       </div>
     </div>
   );

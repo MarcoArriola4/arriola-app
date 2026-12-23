@@ -1,10 +1,12 @@
 import Image from "next/image";
 import Link from "next/link";
-import { BellRing, LogOut, NotebookPen, PhoneCall } from "lucide-react";
+import { LogOut, NotebookPen, PhoneCall } from "lucide-react";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { CERRADOS, CONTACTOS_POR_DIA, diaMx, fmtMx, metricas, panelDe, rangoDia, requerirVendedora } from "@/lib/vendedoras";
 import { conteoOficial } from "@/lib/ventas-vendedoras";
+import { atraso, esCotizacion, esInteres } from "@/lib/seguimiento";
+import { Impulso } from "@/components/impulso";
 import { salirVendedora } from "../actions";
 import { AgregarContacto, Avisos, ListaNotas, MisVentas, NuevaNota, ReportarVenta, TarjetaLead, type LeadVista, type NotaVista, type VentaPropia } from "../componentes";
 
@@ -32,7 +34,7 @@ const FILTROS: { id: string; txt: string; where: Prisma.LeadWhereInput }[] = [
   { id: "SIN_CONTACTO", txt: "Sin WhatsApp · no se pudo contactar", where: { estado: "SIN_CONTACTO" } },
 ];
 
-type Params = { ver?: string; q?: string; estado?: string; desde?: string; hasta?: string; por?: string; mes?: string };
+type Params = { n?: string; g?: string; ver?: string; q?: string; estado?: string; desde?: string; hasta?: string; por?: string; mes?: string };
 
 export default async function PanelVendedoras({ params, searchParams }: { params: Promise<{ vid: string }>; searchParams: Promise<Params> }) {
   const v = await requerirVendedora((await params).vid);
@@ -43,34 +45,42 @@ export default async function PanelVendedoras({ params, searchParams }: { params
   const { inicio, fin } = rangoDia(diaMx(ahora));
   const mias = { vendedoraId: v.id };
 
-  const [asignadosHoy, llamadasHoy, vencidosTodos, proximos, atrasados, ventasEnRevision, notasPendientes] = await Promise.all([
+  const [asignadosHoy, llamadasHoy, abiertos, proximos, ventasEnRevision, notasPendientes, cfg] = await Promise.all([
     db.lead.findMany({ where: { ...mias, asignadoEl: { gte: inicio, lt: fin } }, orderBy: EN_ORDEN }),
     db.llamada.findMany({ where: { ...mias, fecha: { gte: inicio, lt: fin } }, select: { contesto: true, cotizacion: true, interes: true, resultado: true, leadId: true, canal: true } }),
-    db.lead.findMany({ where: { ...mias, estado: ABIERTOS, volverLlamar: { lte: ahora } }, orderBy: { volverLlamar: "asc" } }),
+    db.lead.findMany({ where: { ...mias, estado: ABIERTOS }, orderBy: [{ asignadoEl: "asc" }, ...EN_ORDEN] }),
     db.lead.findMany({ where: { ...mias, estado: ABIERTOS, volverLlamar: { gt: ahora } }, orderBy: { volverLlamar: "asc" } }),
-    // Asignados antes de hoy: los que siguen sin llamar y los que se llamaron por primera vez hoy (se quedan en su lugar)
-    db.lead.findMany({
-      where: { ...mias, asignadoEl: { lt: inicio }, OR: [{ estado: "PENDIENTE" }, { llamadas: { some: { fecha: { gte: inicio } }, none: { fecha: { lt: inicio } } } }] },
-      orderBy: [{ asignadoEl: "asc" }, ...EN_ORDEN],
-    }),
     db.ventaVendedora.count({ where: { ...mias, estado: { in: ["PENDIENTE", "APROBANDO"] } } }),
     db.notaVendedora.findMany({ where: { ...mias, hecha: false }, orderBy: [{ recordarEl: { sort: "asc", nulls: "last" } }, { creado: "desc" }] }),
+    db.configuracion.findUnique({ where: { id: "main" }, select: { diasSeguimientoVendedoras: true } }),
   ]);
-  // Los de hoy con recordatorio vencido ya están en su lista del día (en su lugar)
-  const vencidos = vencidosTodos.filter((l) => !asignadosHoy.some((x) => x.id === l.id) && !atrasados.some((x) => x.id === l.id));
+  // Orden de su panel: atrasados, interesados, cotizaciones sin respuesta y contactos de hoy. Cada contacto sale una sola vez.
+  const dias = cfg?.diasSeguimientoVendedoras ?? 3;
+  const atrasos = new Map(abiertos.map((l) => [l.id, atraso(l, dias, ahora)] as const).filter(([, a]) => a));
+  const vencidos = abiertos.filter((l) => atrasos.has(l.id)).sort((a, b) => atrasos.get(a.id)!.desde.getTime() - atrasos.get(b.id)!.desde.getTime());
+  const libres = abiertos.filter((l) => !atrasos.has(l.id));
+  const recientes = (a: { ultimaLlamada: Date | null }, b: { ultimaLlamada: Date | null }) => (b.ultimaLlamada?.getTime() ?? 0) - (a.ultimaLlamada?.getTime() ?? 0);
+  const interesados = libres.filter(esInteres).sort(recientes);
+  const cotizaciones = libres.filter(esCotizacion).sort((a, b) => -recientes(a, b));
+  const sinLlamar = libres.filter((l) => l.estado === "PENDIENTE" && l.asignadoEl < inicio);
+  const sinContestar = libres.filter((l) => l.estado === "NO_CONTESTO" && !l.volverLlamar && l.asignadoEl < inicio);
+  const textoAtraso = (l: { id: string }) => { const a = atrasos.get(l.id); return a ? (a.porFecha ? `Atrasado: tocaba ${fmtMx(a.desde)}` : `Atrasado: más de ${dias} días sin próxima fecha`) : undefined; };
   const notasVencidas = notasPendientes.filter((n) => n.recordarEl && n.recordarEl <= ahora);
 
   type L = (typeof asignadosHoy)[number];
-  let lista: { titulo: string; ayuda?: string; leads: L[]; numerada?: boolean }[] = [];
+  let lista: { titulo: string; ayuda?: string; leads: L[]; numerada?: boolean; plegada?: boolean }[] = [];
   let notasVista: { pendientes: NotaVista[]; hechas: NotaVista[] } | null = null;
   let conteos: Map<string, number> | null = null;
   let ventasVista: { mes: string; nombreMes: string; anterior: string; siguiente: string; oficial: Awaited<ReturnType<typeof conteoOficial>>; revision: VentaPropia[]; aprobadas: VentaPropia[] } | null = null;
 
   if (ver === "hoy") {
     lista = [
-      { titulo: "Volver a contactar · ya es hora", ayuda: "Recordatorios cuya fecha ya llegó", leads: vencidos },
-      { titulo: "Contactos de hoy · en orden", ayuda: "Llámalos de arriba hacia abajo; cada uno se queda en su lugar", leads: asignadosHoy, numerada: true },
-      { titulo: "Pendientes de días anteriores", ayuda: "Asignados antes; se quedan en su lugar al registrarlos", leads: atrasados, numerada: true },
+      { titulo: "Atrasados", ayuda: "Salen al registrar un resultado, poner otra fecha o cerrarlos", leads: vencidos },
+      { titulo: "Interesados", ayuda: "Ya mostraron interés", leads: interesados },
+      { titulo: "Cotizaciones sin respuesta", ayuda: "Las que llevan más tiempo esperando, primero", leads: cotizaciones },
+      { titulo: "Contactos de hoy", ayuda: "Llámalos de arriba hacia abajo; cada uno se queda en su lugar", leads: asignadosHoy.filter((l) => !atrasos.has(l.id) && !esInteres(l) && !esCotizacion(l)), numerada: true },
+      { titulo: "Sin llamar de días anteriores", leads: sinLlamar, plegada: true },
+      { titulo: "No contestaron, sin próxima fecha", leads: sinContestar, plegada: true },
     ];
   } else if (ver === "recordatorios") {
     lista = [{ titulo: "Próximos recordatorios", ayuda: "Ordenados por fecha", leads: proximos }];
@@ -134,6 +144,12 @@ export default async function PanelVendedoras({ params, searchParams }: { params
     };
   }
 
+  // En el celular cada tarjeta pesa: se muestran por partes (la lista de hoy va completa). «g» es el grupo que se amplió con «Mostrar más»
+  const POR_PARTE = 30;
+  const totales = new Map(lista.map((g) => [g.titulo, g.leads.length]));
+  lista = lista.map((g, i) => ({ ...g, leads: g.numerada ? g.leads : g.leads.slice(0, sp.g === String(i) ? Math.max(POR_PARTE, Number(sp.n) || 0) : g.plegada ? 0 : POR_PARTE) }));
+  const urlMas = (i: number, n: number) => `${base}?${new URLSearchParams([...Object.entries(sp).filter(([k, x]) => x && k !== "n" && k !== "g"), ["g", String(i)], ["n", String(n)]] as [string, string][])}`;
+
   // Registros (llamadas y WhatsApp) y venta reportada de los contactos que se muestran
   const ids = [...new Set(lista.flatMap((g) => g.leads.map((l) => l.id)))];
   const [registros, ventasLeads] = ids.length
@@ -162,7 +178,7 @@ export default async function PanelVendedoras({ params, searchParams }: { params
   const meta = Math.max(asignadosHoy.length, CONTACTOS_POR_DIA);
   const pct = Math.min(100, Math.round((llamadosHoy / meta) * 100));
   const tabs = [
-    { id: "hoy", txt: "Hoy", n: vencidos.length + asignadosHoy.filter((l) => l.estado === "PENDIENTE").length + atrasados.filter((l) => l.estado === "PENDIENTE").length },
+    { id: "hoy", txt: "Hoy", n: vencidos.length + asignadosHoy.filter((l) => l.estado === "PENDIENTE").length },
     { id: "recordatorios", txt: "Recordatorios", n: proximos.length },
     { id: "seguimiento", txt: "Seguimiento" },
     { id: "historial", txt: "Historial" },
@@ -214,16 +230,9 @@ export default async function PanelVendedoras({ params, searchParams }: { params
             ))}
           </div>
           <p className="mt-2 text-[11px] text-neutral-400">
-            Contestadas: por llamada o WhatsApp. Interesados: contestó interesado, compró o recibió cotización estando interesado. También hoy: {m.whats} WhatsApp enviados · {vencidosTodos.length + proximos.length} recordatorios pendientes.
+            Contestadas: por llamada o WhatsApp. Interesados: contestó interesado, compró o recibió cotización estando interesado. También hoy: {m.whats} WhatsApp enviados · {proximos.length} recordatorios próximos.
           </p>
         </section>
-
-        {vencidos.length > 0 && (
-          <Link href={`${base}?ver=hoy`} className="mt-4 flex items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-            <BellRing size={18} className="shrink-0 text-amber-600" aria-hidden />
-            <span><b>{vencidos.length}</b> {vencidos.length === 1 ? "contacto espera" : "contactos esperan"} que los contactes ahora (recordatorio). El primero: {vencidos[0].nombre} · {fmtMx(vencidos[0].volverLlamar!)}</span>
-          </Link>
-        )}
 
         {notasVencidas.length > 0 && (
           <Link href={`${base}?ver=notas`} className="mt-4 flex items-center gap-3 rounded-xl border border-violet-300 bg-violet-50 px-4 py-3 text-sm text-violet-900">
@@ -346,24 +355,27 @@ export default async function PanelVendedoras({ params, searchParams }: { params
 
         {notasVista && <ListaNotas pendientes={notasVista.pendientes} hechas={notasVista.hechas} />}
 
-        {lista.map((g) => (
-          <section key={g.titulo} className="mt-6">
-            <div className="mb-2 flex items-baseline gap-2 px-1">
-              <h2 className="rotulo">{g.titulo} <span className="text-neutral-400">· {g.leads.length}</span></h2>
-              {g.ayuda && <span className="text-xs text-neutral-400">{g.ayuda}</span>}
-            </div>
-            {g.leads.length === 0 ? (
-              <p className="card px-4 py-6 text-center text-sm text-neutral-500"><PhoneCall size={16} className="mx-auto mb-1 text-neutral-300" aria-hidden />Nada aquí por ahora.</p>
-            ) : (
-              <ul className="space-y-2">
-                {g.leads.map((l, i) => (
-                  <TarjetaLead key={l.id} l={vista(l)} numero={g.numerada ? i + 1 : undefined} siguiente={g.numerada && l.id === g.leads.find((x) => x.estado === "PENDIENTE")?.id} />
-                ))}
-              </ul>
-            )}
-          </section>
-        ))}
+        {lista.map((g, i) => {
+          const total = totales.get(g.titulo) ?? 0;
+          if (ver === "hoy" && !total && !g.numerada) return null;
+          if (g.plegada && !g.leads.length) return <Link key={g.titulo} href={urlMas(i, POR_PARTE)} scroll={false} className="mt-4 flex min-h-12 items-center justify-between gap-3 border-b border-linea px-1 text-sm font-medium text-neutral-700"><span>{g.titulo}</span><span className="cifra text-neutral-500">{total} · Ver</span></Link>;
+          return (
+            <section key={g.titulo} className="mt-7">
+              <div className="mb-2.5 px-1">
+                <h2 className={`text-lg font-semibold ${g.titulo === "Atrasados" ? "text-red-700" : ""}`}>{g.titulo} <span className="cifra font-normal opacity-60">{total}</span></h2>
+                {g.ayuda && <p className="text-xs text-neutral-500">{g.ayuda}</p>}
+              </div>
+              {total === 0 ? <p className="card px-4 py-6 text-center text-sm text-neutral-500"><PhoneCall size={16} className="mx-auto mb-1 text-neutral-300" aria-hidden />Nada aquí por ahora.</p> : (
+                <ul className="space-y-3">
+                  {g.leads.map((l, k) => <TarjetaLead key={l.id} l={vista(l)} atraso={textoAtraso(l)} numero={g.numerada ? k + 1 : undefined} siguiente={g.numerada && l.id === g.leads.find((x) => x.estado === "PENDIENTE")?.id} />)}
+                </ul>
+              )}
+              {g.leads.length < total && <Link href={urlMas(i, g.leads.length + POR_PARTE)} scroll={false} className="btn mt-3 min-h-11 w-full justify-center">Mostrar más ({total - g.leads.length} restantes)</Link>}
+            </section>
+          );
+        })}
       </main>
+      <Impulso />
     </div>
   );
 }

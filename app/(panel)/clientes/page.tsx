@@ -2,6 +2,7 @@ import Link from "next/link";
 import { db } from "@/lib/db";
 import { requerirSesion } from "@/lib/auth";
 import { normalizarNombre } from "@/lib/catalogos";
+import { SELECT_ESTATUS, estatusDe } from "@/lib/estatus";
 import { Encabezado, Vacio, VistaClientesMarcas } from "@/components/ui";
 import { ActualizarTodas } from "@/components/actualizar-todas";
 import { estadoBarrido } from "@/lib/marcanet/estado";
@@ -22,7 +23,7 @@ export default async function Clientes({ searchParams }: { searchParams: Promise
     db.cliente.count({ where }),
     db.cliente.findMany({
       where,
-      include: { expedientes: { select: { etapa: true } } },
+      include: { expedientes: { select: SELECT_ESTATUS }, _count: { select: { noContratadas: { where: { expedienteId: null } } } } },
       orderBy: { nombre: "asc" },
       skip: (pagina - 1) * POR_PAGINA,
       take: POR_PAGINA,
@@ -33,7 +34,7 @@ export default async function Clientes({ searchParams }: { searchParams: Promise
 
   return (
     <>
-      <Encabezado titulo="Clientes y marcas" subtitulo={`${total.toLocaleString("es-MX")} clientes · también puedes usar el buscador de arriba`}>
+      <Encabezado titulo="Clientes" subtitulo={`${total.toLocaleString("es-MX")} clientes · también puedes usar el buscador de arriba`}>
         <VistaClientesMarcas activa="clientes" />
         <ActualizarTodas barrido={await estadoBarrido()} esAdmin={sesion.rol === "ADMIN"} />
       </Encabezado>
@@ -44,7 +45,7 @@ export default async function Clientes({ searchParams }: { searchParams: Promise
       </form>
       <div className="card overflow-x-auto">
         <table className="w-full min-w-[640px] text-sm">
-          <thead className="border-b border-linea"><tr><th className="th">Cliente</th><th className="th">Teléfono</th><th className="th">Correo</th><th className="th text-right">Marcas</th><th className="th text-right">Concedidas</th></tr></thead>
+          <thead className="border-b border-linea"><tr><th className="th">Cliente</th><th className="th">Teléfono</th><th className="th">Correo</th><th className="th text-right">Marcas</th><th className="th text-right">Registradas</th><th className="th text-right">No contratadas</th></tr></thead>
           <tbody className="divide-y divide-black/5">
             {clientes.map((c) => (
               <tr key={c.id}>
@@ -57,7 +58,8 @@ export default async function Clientes({ searchParams }: { searchParams: Promise
                 <td className="td whitespace-nowrap text-neutral-600">{c.telefono ?? "—"}</td>
                 <td className="td max-w-[220px] truncate text-neutral-600">{c.email ?? "—"}</td>
                 <td className="td cifra text-right font-medium">{c.expedientes.length}</td>
-                <td className="td cifra text-right font-medium text-marca-oscuro">{c.expedientes.filter((e) => e.etapa === "CONCEDIDA").length}</td>
+                <td className="td cifra text-right font-medium text-marca-oscuro">{c.expedientes.filter((e) => estatusDe(e).id === "REGISTRADA").length}</td>
+                <td className="td cifra text-right text-neutral-600">{c._count.noContratadas || "—"}</td>
               </tr>
             ))}
           </tbody>

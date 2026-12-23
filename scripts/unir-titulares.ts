@@ -3,6 +3,7 @@
 // Cada marca conserva su titular completo para verse separada dentro del cliente.
 // Uso: npx tsx --env-file=.env.production.local scripts/unir-titulares.ts [--aplicar]
 import { PrismaClient } from "@prisma/client";
+import { moverAPapelera } from "../lib/papelera";
 import { normalizarNombre, personaDeTitular } from "../lib/catalogos";
 
 const db = new PrismaClient();
@@ -42,7 +43,9 @@ async function main() {
       const correos = lista.map((c) => c.email).filter(Boolean);
       for (const o of otros) {
         await tx.expediente.updateMany({ where: { clienteId: o.id }, data: { clienteId: destino.id } });
-        await tx.cliente.delete({ where: { id: o.id } });
+        await tx.marcaNoContratada.updateMany({ where: { clienteId: o.id }, data: { clienteId: destino.id } });
+        await tx.auditoria.updateMany({ where: { clienteId: o.id }, data: { clienteId: destino.id } });
+        await moverAPapelera(tx, [{ modelo: "Cliente", ids: [o.id] }], { tipo: "UNION", titulo: o.nombre, detalle: `Se unió a ${persona}`, autor: "Unir titulares" });
       }
       await tx.cliente.update({
         where: { id: destino.id },

@@ -1,12 +1,13 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { jwtVerify } from "jose";
+import { esSesionPanel } from "./lib/sesion";
 
 export async function middleware(req: NextRequest) {
   const token = req.cookies.get("arriola_sesion")?.value;
   if (token) {
     try {
-      await jwtVerify(token, new TextEncoder().encode(process.env.AUTH_SECRET));
-      return NextResponse.next();
+      const { payload } = await jwtVerify(token, new TextEncoder().encode(process.env.AUTH_SECRET));
+      if (esSesionPanel(payload)) return NextResponse.next();
     } catch {}
   }
   return NextResponse.redirect(new URL("/login", req.url));

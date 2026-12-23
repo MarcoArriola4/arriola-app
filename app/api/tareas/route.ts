@@ -12,7 +12,7 @@ const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function correr(req: Request) {
   if (req.headers.get("authorization") !== `Bearer ${process.env.CRON_SECRET}`) return new Response("No autorizado", { status: 401 });
   if (!(await tomarCandado(db))) return Response.json({ ok: true, ocupado: true }, { status: 202 });
-  const origen = process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : new URL(req.url).origin;
+  const origen = process.env.VERCEL_ENV === "production" && process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : new URL(req.url).origin;
   after(async () => {
     const inicio = Date.now();
     let queda = false;

@@ -1,0 +1,58 @@
+# Respaldo diario de la base: se cifra aquí mismo y se guarda en un repositorio PRIVADO aparte.
+# Apagado mientras no existan los secretos RESPALDO_KEY, RESPALDO_REPO y RESPALDO_TOKEN (solo escritura en ese repositorio).
+# Se conservan 30 respaldos diarios y uno por mes durante 12 meses. Para recuperar: scripts/restaurar.ts
+name: Respaldo diario
+
+on:
+  schedule:
+    - cron: "15 9 * * *" # 3:15 a. m. en la Ciudad de México
+  workflow_dispatch: {}
+
+concurrency:
+  group: respaldo
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  respaldar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RESPALDO_KEY: ${{ secrets.RESPALDO_KEY }}
+      RESPALDO_REPO: ${{ secrets.RESPALDO_REPO }}
+      GH_TOKEN: ${{ secrets.RESPALDO_TOKEN }}
+    steps:
+      - name: ¿Está configurado?
+        id: listo
+        run: |
+          if [ -n "$RESPALDO_KEY" ] && [ -n "$RESPALDO_REPO" ] && [ -n "$GH_TOKEN" ]; then echo "si=1" >> "$GITHUB_OUTPUT"; else echo "::notice::Respaldo sin configurar: no se hace nada"; fi
+      - if: steps.listo.outputs.si
+        uses: actions/checkout@v4
+      - if: steps.listo.outputs.si
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - if: steps.listo.outputs.si
+        run: npm ci
+      - name: Crear y comprobar el respaldo cifrado
+        if: steps.listo.outputs.si
+        run: npx tsx scripts/respaldar.ts --cifrado="$RUNNER_TEMP/base.arriola"
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL }}
+      - name: Guardar en el repositorio privado
+        if: steps.listo.outputs.si
+        run: |
+          # Nunca en un repositorio público
+          [ "$(gh api "repos/$RESPALDO_REPO" --jq .private)" = "true" ] || { echo "::error::El destino no es privado"; exit 1; }
+          HOY=$(TZ=America/Mexico_City date +%F)
+          gh release view "$HOY" --repo "$RESPALDO_REPO" >/dev/null 2>&1 || gh release create "$HOY" --repo "$RESPALDO_REPO" --title "Respaldo $HOY" --notes ""
+          gh release upload "$HOY" "$RUNNER_TEMP/base.arriola" --repo "$RESPALDO_REPO" --clobber
+          # Retención: 30 días, y el día 1 de cada mes por 12 meses (solo después de guardar bien el de hoy)
+          D30=$(date -d '30 days ago' +%F); M12=$(date -d '12 months ago' +%F)
+          gh release list --repo "$RESPALDO_REPO" --limit 200 --json tagName --jq '.[].tagName' | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' | while read -r T; do
+            if [[ "$T" < "$M12" ]] || { [[ "$T" < "$D30" ]] && [[ "$T" != *-01 ]]; }; then gh release delete "$T" --repo "$RESPALDO_REPO" --yes --cleanup-tag; fi
+          done

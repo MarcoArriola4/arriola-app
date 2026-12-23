@@ -4,7 +4,7 @@ import type { PrismaClient } from "@prisma/client";
 import { listarNombres, marcasDeFila, type Como, type FilaNombre, type MarcaEncontrada } from "./busqueda-nombre";
 import { consultarMarcanet, esperar, MarcanetCuotaError, type ExpedienteMarcanet } from "./consulta";
 import { tipoDesdeImpi, ultimaActualizacion } from "./sincronizar";
-import { analizarContestaciones, analizarDDU, analizarRenovacion, limiteOficio, vigenciaDe, type Juicio } from "../cumplimiento";
+import { analizarContestaciones, analizarDDU, analizarRenovacion, limiteOficio, FALTA_VIGENCIA, type Juicio } from "../cumplimiento";
 import { sumarMeses } from "../plazos";
 
 export type MarcaAuditada = Omit<MarcaEncontrada, "nombreImpi"> & {
@@ -77,7 +77,7 @@ export function analizarMarca(r: ExpedienteMarcanet, hoy = new Date(), app?: { j
   const oficios = [...r.oficios].sort((a, b) => ((b.fechaNotificacion ?? b.fechaOficio)?.getTime() ?? 0) - ((a.fechaNotificacion ?? a.fechaOficio)?.getTime() ?? 0));
   const ultimo = oficios.find((o) => !/ARCHIVO FON|EXAMEN FIGURATIVO/i.test(o.descripcion));
   const registrada = !!(r.numeroRegistro || r.fechaConcesion || (ultimo && /CONCESI|T[IÍ]TULO DE REGISTRO|SE OTORGA/i.test(ultimo.descripcion)));
-  const vigencia = r.fechaConcesion ? vigenciaDe(r.fechaConcesion, r.fechaVigencia) : r.fechaVigencia;
+  const vigencia = r.fechaVigencia; // solo la de MARCanet: nunca se calcula
   const ddu = registrada ? analizarDDU(r.fechaConcesion, r.tramites, hoy) : null;
   const renovacion = registrada ? analizarRenovacion(r.fechaConcesion, r.fechaVigencia, r.tramites, hoy) : null;
   const f = (d: Date) => d.toLocaleDateString("es-MX", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" });
@@ -93,7 +93,7 @@ export function analizarMarca(r: ExpedienteMarcanet, hoy = new Date(), app?: { j
     // Sin declaración de uso en su plazo (o presentada tarde): el IMPI la da por caducada; ya no está vigente
     else if (ddu?.tono === "rojo" && /NO presentada/.test(ddu.texto)) [estatus, tono, categoria] = [ESTATUS_CADUCADA, "gris", "PERDIDA"];
     else if (ddu?.tono === "rojo" && /fuera de tiempo/.test(ddu.texto)) [estatus, tono, categoria] = [ESTATUS_CADUCADA_TARDE, "gris", "PERDIDA"];
-    else [estatus, tono, categoria] = [vigencia ? `Registrada · vigente hasta ${f(vigencia)}` : "Registrada", "verde", "GANADA"];
+    else [estatus, tono, categoria] = [vigencia ? `Registrada · vigente hasta ${f(vigencia)}` : `Registrada · ${FALTA_VIGENCIA.toLowerCase()}`, "verde", "GANADA"];
   } else if (ultimo && /ABANDON/i.test(ultimo.descripcion)) {
     [estatus, tono, categoria] = ["Abandonada (declarada por el IMPI)", "gris", "PERDIDA"];
   } else {
@@ -262,7 +262,7 @@ async function avanzar(db: PrismaClient, id: string, limite: number): Promise<bo
 
   // 2) Estatus actual de cada marca encontrada (si la app la consultó hace menos de 7 días, se usan sus datos)
   const enApp = new Map(
-    (await db.expediente.findMany({ where: { numeroExpediente: { in: st.marcas.map((m) => m.expediente) } }, select: { id: true, clienteId: true, numeroExpediente: true, numeroRegistro: true, juicioNulidad: true, marcanetSync: true, fechaPresentacion: true, fechaConcesion: true, tramitesImpi: true, oficiosImpi: true, promocionesImpi: true } }))
+    (await db.expediente.findMany({ where: { numeroExpediente: { in: st.marcas.map((m) => m.expediente) } }, select: { id: true, clienteId: true, numeroExpediente: true, numeroRegistro: true, juicioNulidad: true, marcanetSync: true, fechaPresentacion: true, fechaConcesion: true, fechaVigencia: true, marcanetError: true, tramitesImpi: true, oficiosImpi: true, promocionesImpi: true } }))
       .map((e) => [e.numeroExpediente!, e])
   );
   const reciente = Date.now() - 7 * 864e5;
@@ -275,9 +275,10 @@ async function avanzar(db: PrismaClient, id: string, limite: number): Promise<bo
     try {
       // Si la app consultó esa marca hace menos de 7 días se usan sus datos de MARCanet; si no, se consulta de nuevo
       const r: ExpedienteMarcanet =
-        e && e.marcanetSync && e.marcanetSync.getTime() > reciente
+        // (si le falta la vigencia o su última consulta falló, no se reutiliza: se consulta de nuevo)
+        e && e.marcanetSync && e.marcanetSync.getTime() > reciente && !e.marcanetError && (!e.numeroRegistro || e.fechaVigencia)
           ? {
-              numeroExpediente: m.expediente, denominacion: m.denominacion, numeroRegistro: e.numeroRegistro, fechaPresentacion: e.fechaPresentacion, fechaConcesion: e.fechaConcesion, fechaVigencia: null,
+              numeroExpediente: m.expediente, denominacion: m.denominacion, numeroRegistro: e.numeroRegistro, fechaPresentacion: e.fechaPresentacion, fechaConcesion: e.fechaConcesion, fechaVigencia: e.fechaVigencia,
               tramites: e.tramitesImpi.map((t) => ({ folio: t.folio, anio: t.anio, descripcion: t.descripcion, fechaInicio: t.fechaInicio, fechaConclusion: t.fechaConclusion })),
               oficios: e.oficiosImpi.map((o) => ({ descripcion: o.descripcion, numero: o.numero, fechaOficio: o.fechaOficio, estadoNotificacion: o.estadoNotificacion ?? "", fechaNotificacion: o.fechaNotificacion, tramite: o.tramite ?? "" })),
               promociones: e.promocionesImpi.map((p) => ({ folio: p.folio, anio: p.anio, fechaPresentacion: p.fechaPresentacion, oficioRelacionado: p.oficioRelacionado, descripcion: p.descripcion, tramite: p.tramite ?? "" })),
@@ -302,6 +303,8 @@ async function avanzar(db: PrismaClient, id: string, limite: number): Promise<bo
   const { fase: _f, paso: _p, sub: _s, ...final } = st;
   void _f; void _p; void _s;
   await escribir({ estado: "LISTA", avance: null, terminado: new Date(), resultado: JSON.stringify(final) });
+  // Las que no nos ha contratado pasan a su tabla (si algo falla, la auditoría ya quedó guardada y se pueden importar después)
+  await import("../no-contratadas").then((n) => n.registrarNoContratadas(db, { ids: [id], aplicar: true, autor: a.autor })).catch(() => {});
   return true;
 }
 

@@ -1,12 +1,16 @@
 import { db } from "./db";
 import { notificacionesActivas, vencimientos } from "./consultas";
 import { diasRestantes, estaVencida, siguientePlazo } from "./plazos";
-import { TIPOS_OFICIO, fmtFecha } from "./catalogos";
+import { TIPOS_OFICIO, TIPOS_SERVICIO, fmtFecha } from "./catalogos";
 import { concesionesRecientes } from "./concesiones";
+import { cargarInhabiles } from "./inhabiles";
+import { pendientesPorPresentar } from "./pendientes";
 
-type Item = { titulo: string; detalle: string; dias: number; url: string; etiqueta?: string };
+type Item = { titulo: string; detalle: string; dias: number; url: string; etiqueta?: string; alerta?: boolean };
 
 const appUrl = () => process.env.APP_URL ?? "http://localhost:3000";
+
+const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 function diasTxt(d: number) {
   if (d < 0) return `venció hace ${-d} días`;
@@ -82,7 +86,20 @@ export async function construirResumen() {
       url: `${appUrl()}/notificaciones`,
     }));
 
+  // Lo contratado que falta presentar: lo urgente (rojo o amarillo), lo que no se pudo verificar y cuántos hay en total
+  const pend = (await pendientesPorPresentar(db, await cargarInhabiles())).filter((x) => !x.e.antiguo);
+  const porPresentar: Item[] = pend
+    .filter((x) => x.e.color && x.e.situacion !== "SIN_CONFIRMAR")
+    .map(({ s, e }) => ({
+      titulo: `${s.expediente.denominacion} — ${TIPOS_SERVICIO[s.tipo] ?? s.tipo}`,
+      detalle: `${s.expediente.cliente.nombre} · Exp. ${s.expediente.numeroExpediente ?? "s/n"}`,
+      dias: e.color === "rojo" ? 0 : 30, etiqueta: e.texto, alerta: e.color === "rojo",
+      url: `${appUrl()}/pendientes`,
+    }));
+  const sinConfirmar = pend.filter((x) => x.e.situacion === "SIN_CONFIRMAR").length;
+
   const secciones = [
+    { titulo: `Pendientes por presentar que urgen (${pend.length} en total${sinConfirmar ? `, ${sinConfirmar} sin confirmar en IMPI` : ""})`, color: "#dc2626", items: porPresentar },
     { titulo: "Nuevos oficios detectados hoy en MARCanet (IMPI)", color: "#7c3aed", items: nuevosImpi },
     { titulo: "Marcas concedidas (últimos 90 días) por notificar al cliente", color: "#6f8732", items: concedidas },
     { titulo: "Urgente: oficios con 7 días o menos", color: "#dc2626", items: urgentes },
@@ -111,9 +128,9 @@ export async function construirResumen() {
       ${s.items
         .map(
           (i) => `<a href="${i.url}" style="display:block;text-decoration:none;color:inherit;padding:8px 0;border-bottom:1px solid #f3f3f3">
-            <div style="font-size:14px;font-weight:bold">${i.titulo}</div>
-            <div style="font-size:12px;color:#737373">${i.detalle}</div>
-            <div style="font-size:12px;font-weight:bold;color:${i.etiqueta ? "#6f8732" : i.dias <= 7 ? "#dc2626" : "#525252"}">${i.etiqueta ?? diasTxt(i.dias)}</div></a>`
+            <div style="font-size:14px;font-weight:bold">${esc(i.titulo)}</div>
+            <div style="font-size:12px;color:#737373">${esc(i.detalle)}</div>
+            <div style="font-size:12px;font-weight:bold;color:${i.alerta ? "#dc2626" : i.etiqueta ? "#6f8732" : i.dias <= 7 ? "#dc2626" : "#525252"}">${esc(i.etiqueta ?? diasTxt(i.dias))}</div></a>`
         )
         .join("")}`
       )

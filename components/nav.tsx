@@ -3,7 +3,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
-import { BadgeDollarSign, Bell, CalendarClock, FileBarChart, FileDown, Home, KeyRound, LogOut, Menu, NotebookPen, PhoneCall, Sheet, ShieldCheck, Users, Wallet, X } from "lucide-react";
+import { BadgeDollarSign, Bell, CalendarClock, ClipboardList, FileBarChart, Home, KeyRound, LayoutDashboard, LogOut, Menu, NotebookPen, PhoneCall, PhoneForwarded, Sheet, ShieldCheck, Target, Users, Wallet, X } from "lucide-react";
 
 type Item = { href: string; label: string; icon: typeof Home };
 
@@ -25,43 +25,55 @@ export function Nav({
     return () => { document.removeEventListener("keydown", esc); document.body.style.overflow = ""; };
   }, [abierto]);
 
+  const pagos = permisos.includes("ver_pagos");
   const grupos: { titulo: string; items: Item[] }[] = [
     {
-      titulo: "Día a día",
+      titulo: "",
       items: [
         { href: "/", label: "Inicio", icon: Home },
+        { href: "/clientes", label: "Clientes", icon: Users },
+      ],
+    },
+    {
+      titulo: "Trámites",
+      items: [
+        { href: "/pendientes", label: "Por presentar", icon: ClipboardList },
         { href: "/notificaciones", label: "Notificaciones", icon: Bell },
-        { href: "/contrataciones", label: "Contrataciones", icon: Sheet },
         { href: "/vencimientos", label: "Vencimientos", icon: CalendarClock },
       ],
     },
     {
-      titulo: "Clientes",
+      titulo: "Comercial",
       items: [
-        { href: "/clientes", label: "Clientes y marcas", icon: Users },
-        ...(permisos.includes("ver_pagos") ? [{ href: "/pagos", label: "Pagos", icon: Wallet }] : []),
+        { href: "/comercial", label: "Resumen", icon: LayoutDashboard },
+        { href: "/contrataciones", label: "Contrataciones", icon: Sheet },
+        ...(pagos ? [{ href: "/pagos", label: "Pagos", icon: Wallet }] : []),
+        { href: "/comercial/oportunidades", label: "Oportunidades", icon: Target },
+        ...(esAdmin ? [{ href: "/comercial/seguimiento", label: "Seguimiento de vendedoras", icon: PhoneForwarded }] : []),
+        ...(esAdmin ? [{ href: "/llamadas", label: "Panel Vendedoras", icon: PhoneCall }] : []),
+        ...(esAdmin ? [{ href: "/ventas-vendedoras", label: "Ventas por aprobar", icon: BadgeDollarSign }] : []),
       ],
     },
     {
-      titulo: "Herramientas",
+      titulo: "Más",
       items: [
         { href: "/reportes", label: "Reportes", icon: FileBarChart },
         { href: "/notas", label: "Mis notas", icon: NotebookPen },
-        ...(permisos.includes("exportar") ? [{ href: "/exportar", label: "Exportar Excel", icon: FileDown }] : []),
-        ...(esAdmin ? [{ href: "/llamadas", label: "Panel Vendedoras", icon: PhoneCall }] : []),
-        ...(esAdmin ? [{ href: "/ventas-vendedoras", label: "Ventas por aprobar", icon: BadgeDollarSign }] : []),
         ...(esAdmin ? [{ href: "/admin", label: "Admin", icon: ShieldCheck }] : []),
       ],
     },
   ];
-  const activoEn = (href: string) => (href === "/" ? path === "/" : path.startsWith(href) || (href === "/clientes" && path.startsWith("/expedientes")));
+  // La sección activa es la de dirección más larga que coincide (/comercial/oportunidades no enciende «Resumen»)
+  const raiz = path.startsWith("/expedientes") ? "/clientes" : path.startsWith("/exportar") || path.startsWith("/actualizaciones") || path.startsWith("/auditorias") ? "/reportes" : path;
+  const activa = grupos.flatMap((g) => g.items.map((i) => i.href)).filter((h) => raiz === h || (h !== "/" && raiz.startsWith(`${h}/`))).sort((a, b) => b.length - a.length)[0];
+  const activoEn = (href: string) => href === activa;
   const iniciales = nombre.split(" ").filter(Boolean).slice(0, 2).map((p) => p[0]).join("").toUpperCase();
 
   const lista = (
     <nav aria-label="Secciones" className="flex flex-col gap-5 px-3">
       {grupos.map((g) => (
-        <div key={g.titulo}>
-          <p className="mb-1.5 px-3 text-[10px] font-semibold uppercase tracking-[0.16em] text-white/45">{g.titulo}</p>
+        <div key={g.titulo || "inicio"}>
+          {g.titulo && <p className="mb-1.5 px-3 text-[10px] font-semibold uppercase tracking-[0.16em] text-white/45">{g.titulo}</p>}
           <ul className="space-y-0.5">
             {g.items.map(({ href, label, icon: Icon }) => {
               const activo = activoEn(href);
@@ -135,7 +147,7 @@ export function Nav({
         {logo}
         <button onClick={() => setAbierto(true)} aria-label="Abrir menú" aria-expanded={abierto} className="relative flex h-11 w-11 items-center justify-center rounded-lg text-white/80 hover:bg-white/10">
           <Menu size={22} aria-hidden />
-          {urgentes + recordatorios > 0 && <span className="absolute right-2 top-2 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-carbon" aria-hidden />}
+          {urgentes + recordatorios + ventasPorAprobar > 0 && <span className="absolute right-2 top-2 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-carbon" aria-hidden />}
         </button>
       </div>
       {abierto && (

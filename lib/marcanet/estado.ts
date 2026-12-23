@@ -1,6 +1,7 @@
 import { db } from "../db";
 import { DIA } from "../plazos";
 import { expedientesDelBarrido } from "./seleccion";
+import { faltaRevisar } from "./sincronizar";
 
 export type EstadoBarrido = {
   activo: boolean;
@@ -44,7 +45,7 @@ export async function estadoBarrido(): Promise<EstadoBarrido> {
   const inicio = cfg?.barridoInicio ?? null;
   const pausada = !!inicio && !cfg?.barridoTermino && !!cfg?.barridoPausa;
   const activo = !!inicio && !cfg?.barridoTermino && !pausada;
-  const revisadasLista = inicio ? todas.filter((e) => e.marcanetSync && e.marcanetSync >= inicio) : [];
+  const revisadasLista = inicio ? todas.filter((e) => !faltaRevisar(e, inicio)) : [];
   const revisadas = revisadasLista.length;
   const errores = revisadasLista.filter((e) => e.marcanetError).length;
   let restanteSeg: number | null = null;

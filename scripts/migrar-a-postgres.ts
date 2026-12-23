@@ -23,6 +23,8 @@ async function main() {
     throw new Error(`La base destino ya tiene ${existentes} expedientes. Usa --forzar para borrarla y copiar de nuevo.`);
   }
   if (existentes > 0) {
+    // Reemplazar una base con datos solo se permite en esta computadora, nunca en producción
+    if (!["localhost", "127.0.0.1"].includes(new URL(process.env.DATABASE_URL ?? "http://x").hostname)) throw new Error("--forzar solo se permite en una base local");
     for (const m of [...MODELOS].reverse()) await (db as any)[m[0].toLowerCase() + m.slice(1)].deleteMany(); // eslint-disable-line @typescript-eslint/no-explicit-any
   }
 

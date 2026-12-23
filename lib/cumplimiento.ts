@@ -3,7 +3,7 @@
 //   3 meses siguientes al 3er aniversario de la concesión: concesión 23/08/2023 → del 23/08/2026 al 23/11/2026.
 //   Si no se presenta en ese plazo (o se presenta tarde), el IMPI la da por CADUCADA: ya no está vigente y en los
 //   reportes va con las perdidas (abandonadas, caducadas o negadas), nunca como registrada.
-// - Renovación: la vigencia es de 10 años desde la concesión.
+// - Renovación: la vigencia es ÚNICAMENTE la «Fecha de vigencia» de MARCanet. No se calcula: si falta, se dice que falta.
 // - Oficios: se contestan en 4 meses desde la notificación (requerimiento de pago: 5 días hábiles; negativa: 30 días
 //   naturales para revisión o nulidad). Un oficio sin contestar con el plazo vencido = la marca quedó abandonada.
 import { siguienteHabil, sumarDiasHabiles, sumarDiasNaturales, sumarMeses } from "./plazos";
@@ -30,7 +30,7 @@ export function ventanaDDU(concesion: Date) {
   return { inicio: sumarMeses(concesion, 36), fin: siguienteHabil(sumarMeses(concesion, 39), INHABILES_IMPI) };
 }
 
-export const vigenciaDe = (concesion: Date, vigencia?: Date | null) => vigencia ?? sumarMeses(concesion, 120);
+export const FALTA_VIGENCIA = "Falta vigencia, revisar";
 
 /** ¿Se presentó la declaración de uso y fue en tiempo? */
 export function analizarDDU(concesion: Date | null, tramites: Tramite[], hoy = new Date()): Juicio | null {
@@ -76,7 +76,8 @@ export function motivoCaducidad(
         fecha: v.fin,
       };
   }
-  const vence = vigenciaDe(concesion, vigencia);
+  if (!vigencia) return null; // sin la fecha de vigencia de MARCanet no se puede decir que venció
+  const vence = vigencia;
   const gracia = sumarMeses(vence, 6);
   if (hoy > gracia && !tramites.some((t) => /RENOVACI/i.test(t.descripcion) && t.fechaInicio && t.fechaInicio >= sumarMeses(vence, -6)))
     return { motivo: "Vencida: no se renovó", detalle: `La vigencia terminó el ${f(vence)} y el periodo de gracia el ${f(gracia)}`, fecha: vence };
@@ -86,7 +87,8 @@ export function motivoCaducidad(
 /** ¿Se renovó a tiempo? (o cuándo le toca) */
 export function analizarRenovacion(concesion: Date | null, vigencia: Date | null, tramites: Tramite[], hoy = new Date()): Juicio | null {
   if (!concesion && !vigencia) return null;
-  const vence = vigenciaDe(concesion ?? sumarMeses(vigencia!, -120), vigencia);
+  if (!vigencia) return { texto: `Renovación: ${FALTA_VIGENCIA.toLowerCase()}`, tono: "gris" };
+  const vence = vigencia;
   const renov = tramites.filter((t) => /RENOVACI/i.test(t.descripcion) && t.fechaInicio && t.fechaInicio >= sumarMeses(vence, -6)).sort((a, b) => a.fechaInicio!.getTime() - b.fechaInicio!.getTime())[0];
   if (renov) {
     const fr = renov.fechaInicio!;

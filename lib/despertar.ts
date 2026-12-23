@@ -3,7 +3,7 @@ import { headers } from "next/headers";
 
 /** URL base de la app: la de producción en Vercel o la de la petición actual. */
 export async function origenApp() {
-  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
+  if (process.env.VERCEL_ENV === "production" && process.env.VERCEL_PROJECT_PRODUCTION_URL) return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
   try {
     const h = await headers();
     const host = h.get("x-forwarded-host") ?? h.get("host");

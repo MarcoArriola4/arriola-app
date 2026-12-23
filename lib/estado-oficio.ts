@@ -2,6 +2,7 @@
 // Reportes y la tabla de Contrataciones: así el mismo expediente muestra lo mismo en toda la app.
 import type { PrismaClient } from "@prisma/client";
 import { MEDIOS_DEFENSA, TIPOS_OFICIO, fmtFecha } from "./catalogos";
+import { sello } from "./sello";
 import { diasRestantes, esperandoImpi, estaVencida, siguientePlazo } from "./plazos";
 
 /** Pasos del oficio (orden del tablero) más los estados de archivo. */
@@ -110,7 +111,7 @@ export async function aplicarPasoOficio(db: PrismaClient, id: string, estado: st
     const cobro = vendida;
     const trabajo = TRABAJO_POR_PASO[estado];
     if (cobro && trabajo && cobro.estadoTrabajo !== trabajo && !(trabajo === "PENDIENTE" && cobro.estadoTrabajo === "PRESENTAR")) {
-      await db.servicio.update({ where: { id: cobro.id }, data: { estadoTrabajo: trabajo, editadoEnApp: true, ...(!cobro.notificacionId && { notificacionId: id }) } });
+      await db.servicio.update({ where: { id: cobro.id }, data: { estadoTrabajo: trabajo, ...sello(trabajo, autor, cobro), editadoEnApp: true, ...(!cobro.notificacionId && { notificacionId: id }) } });
     }
   }
 

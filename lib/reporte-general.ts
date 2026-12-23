@@ -5,7 +5,8 @@
 import type { PrismaClient } from "@prisma/client";
 import { TIPOS_OFICIO, TIPOS_SIGNO } from "./catalogos";
 import { DIA, sumarMeses, siguientePlazo, estaVencida } from "./plazos";
-import { motivoCaducidad, ventanaDDU, vigenciaDe } from "./cumplimiento";
+import { ventanaDDU } from "./cumplimiento";
+import { dduDelDespacho, estatusDe, SELECT_ESTATUS } from "./estatus";
 import { PASOS_OFICIO } from "./estado-oficio";
 import { tipoDesdeImpi } from "./marcanet/sincronizar";
 import { concesionesRecientes } from "./concesiones";
@@ -21,6 +22,7 @@ export type Ganada = Base & {
   /** lo próximo que le toca (para ordenar y para "próximos 12 meses") */
   proximo: { que: "Declaración de uso" | "Renovación"; fecha: Date } | null;
   vencida: string | null;
+  faltaVigencia: boolean;
 };
 export type Perdida = Base & { fecha: Date | null; motivo: string; detalle: string | null };
 export type OficioCurso = Base & { tipo: string; notificado: Date; paso: string; limite: Date; vencido: boolean };
@@ -36,13 +38,12 @@ export async function datosReporteGeneral(db: PrismaClient, hoy = new Date()) {
   const marcas = await db.expediente.findMany({
     where: { tipo: { in: TIPOS_SIGNO } },
     select: {
-      id: true, clienteId: true, denominacion: true, numeroExpediente: true, numeroRegistro: true, etapa: true, fechaConcesion: true, desistio: true, juicioNulidad: true,
-      ultimaActImpi: true, ultimaActImpiFecha: true, ultimaActImpiDe: true, ultimoEstatus: true, marcanetSync: true,
-      servicios: { where: { tipo: "DDU" }, select: { estadoTrabajo: true } },
+      ...SELECT_ESTATUS,
+      id: true, clienteId: true, denominacion: true, numeroExpediente: true,
+      ultimaActImpi: true, ultimaActImpiFecha: true, ultimaActImpiDe: true,
       cliente: { select: { nombre: true } },
       notificaciones: { select: { tipo: true, estado: true, fechaNotificacion: true, fechaLimite: true, fechaLimiteRevision: true, pendienteNotificar: true } },
       oficiosImpi: { select: { descripcion: true, fechaNotificacion: true, fechaOficio: true } },
-      tramitesImpi: { select: { descripcion: true, fechaInicio: true, fechaConclusion: true } },
     },
   });
   const base = (m: (typeof marcas)[number]): Base => ({ id: m.id, clienteId: m.clienteId, denominacion: m.denominacion, numeroExpediente: m.numeroExpediente, cliente: m.cliente.nombre });
@@ -55,8 +56,12 @@ export async function datosReporteGeneral(db: PrismaClient, hoy = new Date()) {
   const enEspera: Movimiento[] = [];
   const contestaron: Movimiento[] = [];
   let enTramite = 0;
+  let enRecurso = 0;
+  let ultimaConsulta: Date | null = null;
 
   for (const m of marcas) {
+    const est = estatusDe(m, hoy);
+    if (m.marcanetSync && (!ultimaConsulta || m.marcanetSync > ultimaConsulta)) ultimaConsulta = m.marcanetSync;
     const fechaOf = (o: { fechaNotificacion: Date | null; fechaOficio: Date | null }) => o.fechaNotificacion ?? o.fechaOficio;
     // Tipos de oficio que tuvo la marca (de la app y de MARCanet), con su fecha
     const previos = [
@@ -64,19 +69,18 @@ export async function datosReporteGeneral(db: PrismaClient, hoy = new Date()) {
       ...m.oficiosImpi.map((o) => ({ tipo: tipoDesdeImpi(o.descripcion), fecha: fechaOf(o), noPago: false })),
     ].filter((x): x is { tipo: string; fecha: Date; noPago: boolean } => !!x.tipo && !!x.fecha);
 
-    if (m.etapa === "CONCEDIDA" || m.numeroRegistro) {
-      const c = m.fechaConcesion;
+    if (est.id === "CADUCADA") {
       // Sin declaración de uso en su plazo (o vencida sin renovar): el IMPI la da por caducada; ya no es registrada
-      const dduDespacho = m.servicios.some((s) => s.estadoTrabajo !== "PENDIENTE") || /ddu/i.test(m.ultimoEstatus ?? "");
-      const caducada = motivoCaducidad(c, m.tramitesImpi, hoy, { dduDespacho, consultado: m.marcanetSync });
-      if (caducada) {
-        abandonadas.push({ ...base(m), fecha: caducada.fecha, motivo: caducada.motivo, detalle: [m.numeroRegistro ? `Registro ${m.numeroRegistro}` : null, caducada.detalle].filter(Boolean).join(" · ") });
-        continue;
-      }
+      abandonadas.push({ ...base(m), fecha: est.fecha, motivo: est.matiz ?? est.txt, detalle: [m.numeroRegistro ? `Registro ${m.numeroRegistro}` : null, est.detalle].filter(Boolean).join(" · ") });
+      continue;
+    }
+    if (est.id === "REGISTRADA") {
+      const c = m.fechaConcesion;
+      const dduDespacho = dduDelDespacho(m);
       const tramite = (re: RegExp, desde?: Date) => m.tramitesImpi.some((t) => re.test(t.descripcion) && (!desde || (t.fechaInicio && t.fechaInicio >= desde)));
       const v = c ? ventanaDDU(c) : null;
       const ddu = v ? { ...v, presentada: tramite(/DECLARACI[OÓ]N DE USO/i) || dduDespacho } : null;
-      const vence = c ? vigenciaDe(c) : null;
+      const vence = m.fechaVigencia; // la de MARCanet; si falta, se dice que falta
       const renovacion = vence ? { vence, presentada: tramite(/RENOVACI/i, sumarMeses(vence, -6)) } : null;
       const pendientes = [
         ...(ddu && !ddu.presentada && ddu.fin >= hoy ? [{ que: "Declaración de uso" as const, fecha: ddu.fin }] : []),
@@ -86,11 +90,11 @@ export async function datosReporteGeneral(db: PrismaClient, hoy = new Date()) {
         renovacion && !renovacion.presentada && sumarMeses(renovacion.vence, 6) < hoy ? "Registro vencido sin renovar"
         : ddu && !ddu.presentada && ddu.fin < hoy ? "Declaración de uso no presentada a tiempo"
         : null;
-      ganadas.push({ ...base(m), registro: m.numeroRegistro, concesion: c, ddu, renovacion, proximo: pendientes[0] ?? null, vencida });
+      ganadas.push({ ...base(m), registro: m.numeroRegistro, concesion: c, ddu, renovacion, proximo: pendientes[0] ?? null, vencida, faltaVigencia: est.faltaVigencia });
       continue;
     }
 
-    if (m.etapa === "ABANDONADA" || m.desistio) {
+    if (est.id === "ABANDONADA") {
       const abandono = m.oficiosImpi.filter((o) => /ABANDON/i.test(o.descripcion)).map(fechaOf).filter(Boolean).sort((a, b) => b!.getTime() - a!.getTime())[0] ?? null;
       const ultimo = previos.filter((p) => !abandono || p.fecha <= abandono).sort((a, b) => b.fecha.getTime() - a.fecha.getTime())[0];
       const oficio = (t: string) => (t === "OTRO" || !TIPOS_OFICIO[t] ? "un oficio del IMPI" : `el oficio de ${TIPOS_OFICIO[t].toLowerCase()}`);
@@ -105,7 +109,7 @@ export async function datosReporteGeneral(db: PrismaClient, hoy = new Date()) {
       continue;
     }
 
-    if (m.etapa === "NEGATIVA" || m.etapa === "CONFIRMA_ACTO") {
+    if (est.id === "NEGATIVA") {
       const neg = m.oficiosImpi.filter((o) => /NEGATIVA|CONFIRMA EL ACTO/i.test(o.descripcion)).map(fechaOf).filter(Boolean).sort((a, b) => b!.getTime() - a!.getTime())[0] ?? m.notificaciones.filter((n) => n.tipo === "NEGATIVA").map((n) => n.fechaNotificacion).sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
       const causa = previos.filter((p) => p.tipo in MOTIVO_NEGATIVA && (!neg || p.fecha <= neg)).sort((a, b) => b.fecha.getTime() - a.fecha.getTime())[0];
       const enRecurso = m.tramitesImpi.some((t) => /RECURSO DE REVISI|NULIDAD/i.test(t.descripcion) && !t.fechaConclusion) || !!m.juicioNulidad;
@@ -119,6 +123,7 @@ export async function datosReporteGeneral(db: PrismaClient, hoy = new Date()) {
       continue;
     }
 
+    if (est.id === "EN_RECURSO") enRecurso++;
     enTramite++;
     // Oficios en curso
     for (const n of m.notificaciones.filter((x) => ["RECIBIDA", "AVISADO", "EN_TRABAJO", "PAGAR_SISTEMA"].includes(x.estado))) {
@@ -152,6 +157,9 @@ export async function datosReporteGeneral(db: PrismaClient, hoy = new Date()) {
     recientes,
     total: marcas.length,
     enTramite,
+    enRecurso,
+    ultimaConsulta: ultimaConsulta as Date | null,
+    sinVigencia: ganadas.filter((g) => g.faltaVigencia).length,
     ganadas,
     proximas,
     ddu12: proximas.filter((g) => g.proximo!.que === "Declaración de uso").length,

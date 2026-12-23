@@ -1,6 +1,5 @@
 import Link from "next/link";
 import { Inbox } from "lucide-react";
-import { ETAPAS } from "@/lib/catalogos";
 import { diasRestantes, esperandoImpi, nivelUrgencia, siguientePlazo } from "@/lib/plazos";
 
 export function Encabezado({ titulo, subtitulo, children }: { titulo: string; subtitulo?: string; children?: React.ReactNode }) {
@@ -12,29 +11,6 @@ export function Encabezado({ titulo, subtitulo, children }: { titulo: string; su
       </div>
       {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
     </div>
-  );
-}
-
-// Estatus de la marca: color + punto (no depende solo del color: siempre lleva el texto)
-const estiloEtapa: Record<string, { cls: string; punto: string }> = {
-  POR_PRESENTAR: { cls: "bg-neutral-100 text-neutral-700 ring-neutral-200", punto: "bg-neutral-400" },
-  EN_TRAMITE: { cls: "bg-sky-50 text-sky-800 ring-sky-200", punto: "bg-sky-500" },
-  CON_OFICIO: { cls: "bg-amber-50 text-amber-800 ring-amber-200", punto: "bg-amber-500" },
-  CONCEDIDA: { cls: "bg-marca-claro text-marca-oscuro ring-marca/30", punto: "bg-marca" },
-  NEGATIVA: { cls: "bg-red-50 text-red-700 ring-red-200", punto: "bg-red-500" },
-  CONFIRMA_ACTO: { cls: "bg-red-50 text-red-700 ring-red-200", punto: "bg-red-500" },
-  EN_JUICIO: { cls: "bg-violet-50 text-violet-800 ring-violet-200", punto: "bg-violet-500" },
-  ABANDONADA: { cls: "bg-neutral-100 text-neutral-500 ring-neutral-200", punto: "bg-neutral-300" },
-};
-
-export function Etapa({ etapa, desistio }: { etapa: string; desistio?: boolean | Date | null }) {
-  if (desistio) return <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-red-600 px-2.5 py-0.5 text-xs font-semibold text-white">Abandonada (ya no es nuestro cliente)</span>;
-  const e = estiloEtapa[etapa] ?? { cls: "bg-neutral-100 text-neutral-700 ring-neutral-200", punto: "bg-neutral-400" };
-  return (
-    <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${e.cls}`}>
-      <span className={`h-1.5 w-1.5 rounded-full ${e.punto}`} aria-hidden />
-      {ETAPAS[etapa] ?? etapa}
-    </span>
   );
 }
 

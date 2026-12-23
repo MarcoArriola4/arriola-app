@@ -1,6 +1,8 @@
 // Registros de contacto (llamada o WhatsApp) de las vendedoras: leer el formulario y mantener al día el contacto.
 import { db } from "./db";
-import { CANALES, CERRADOS, INTERES, RESULTADOS, fechaHoraLocalMx } from "./vendedoras";
+import { eliminar } from "./papelera";
+import { reflejarResultado } from "./no-contratadas";
+import { CANALES, CERRADOS, INTERES, RESULTADOS, fechaHoraLocalMx, fmtMx } from "./vendedoras";
 
 const txt = (f: FormData, k: string) => String(f.get(k) ?? "").replace(/\s+/g, " ").trim() || null;
 
@@ -53,13 +55,17 @@ export async function corregirRegistro(id: string, form: FormData, soloDe?: stri
   await db.llamada.update({ where: { id }, data: { ...d, editado: new Date() } });
   const ultimo = await db.llamada.findFirst({ where: { leadId: r.leadId }, orderBy: { fecha: "desc" }, select: { id: true } });
   await recalcularLead(r.leadId, ultimo?.id === id ? d.volverLlamar : undefined);
+  if (ultimo?.id === id) {
+    const l = await db.lead.findUnique({ where: { id: r.leadId }, select: { expediente: true, vendedora: { select: { nombre: true } } } });
+    if (l) await reflejarResultado(db, { expediente: l.expediente, resultado: d.resultado, comentario: d.comentario, autora: l.vendedora.nombre });
+  }
 }
 
 /** Borra un registro (solo el gerente) y recalcula el contacto. */
-export async function borrarRegistro(id: string) {
-  const r = await db.llamada.findUnique({ where: { id }, select: { leadId: true } });
+export async function borrarRegistro(id: string, autor?: string) {
+  const r = await db.llamada.findUnique({ where: { id }, select: { leadId: true, fecha: true, lead: { select: { nombre: true } } } });
   if (!r) throw new Error("Este registro ya no existe");
-  await db.llamada.delete({ where: { id } });
+  await eliminar(db, [{ modelo: "Llamada", ids: [id] }], { tipo: "LLAMADA", titulo: r.lead.nombre, detalle: `Registro del ${fmtMx(r.fecha)}`, autor });
   const u = await db.llamada.findFirst({ where: { leadId: r.leadId }, orderBy: { fecha: "desc" }, select: { volverLlamar: true } });
   await recalcularLead(r.leadId, u?.volverLlamar && u.volverLlamar > new Date() ? u.volverLlamar : null);
 }

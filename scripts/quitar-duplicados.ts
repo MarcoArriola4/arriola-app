@@ -1,6 +1,7 @@
 // Elimina expedientes duplicados sin número del IMPI (mismo cliente + misma denominación).
 // Conserva el que tenga movimientos hechos en la app; si ninguno, el más reciente.
 import { db } from "../lib/db";
+import { eliminar } from "../lib/papelera";
 
 async function main() {
   const sinNumero = await db.expediente.findMany({
@@ -26,7 +27,7 @@ async function main() {
     const borrar = lista.filter((e) => e.id !== conservar.id);
     if (borrar.some(usado)) console.log("⚠️ Grupo con más de un expediente usado en la app, se revisa a mano:", conservar.denominacion);
     else {
-      await db.expediente.deleteMany({ where: { id: { in: borrar.map((e) => e.id) } } });
+      await eliminar(db, [{ modelo: "Expediente", ids: borrar.map((e) => e.id) }], { tipo: "MARCA", titulo: `Duplicados de ${conservar.denominacion}`, autor: "Limpieza de duplicados" });
       borrados += borrar.length;
     }
   }

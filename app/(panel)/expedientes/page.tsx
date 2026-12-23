@@ -1,127 +1,74 @@
 import Link from "next/link";
-import type { Prisma } from "@prisma/client";
-import { db } from "@/lib/db";
 import { requerirSesion } from "@/lib/auth";
-import { ETAPAS, TIPOS_EXPEDIENTE } from "@/lib/catalogos";
-import { Encabezado, Etapa, Vacio, VistaClientesMarcas } from "@/components/ui";
-import { ActualizarTodas } from "@/components/actualizar-todas";
+import { TIPOS_EXPEDIENTE, fmtFecha, normalizarNombre } from "@/lib/catalogos";
+import { ESTATUS, IDS_ESTATUS, contarEstatus } from "@/lib/estatus";
+import { REVISAR, marcasConEstatus, porRevisar } from "@/lib/panel";
 import { estadoBarrido } from "@/lib/marcanet/estado";
-import { fmtFecha } from "@/lib/catalogos";
+import { Encabezado, Vacio, VistaClientesMarcas } from "@/components/ui";
+import { ActualizarTodas } from "@/components/actualizar-todas";
+import { EstatusMarca } from "@/components/estatus";
+import { Paginas, Pildoras, conFiltros } from "@/components/filtros";
 
 export const metadata = { title: "Marcas" };
 // El botón "Actualizar todas" consulta MARCanet marca por marca (~15 s cada una)
 export const maxDuration = 60;
 const POR_PAGINA = 50;
+// Direcciones guardadas con el filtro anterior (?etapa=) siguen abriendo su lista
+const DE_ETAPA: Record<string, string> = { CONCEDIDA: "REGISTRADA", CONFIRMA_ACTO: "NEGATIVA", EN_JUICIO: "EN_RECURSO" };
 
-export default async function Expedientes({ searchParams }: { searchParams: Promise<{ q?: string; etapa?: string; tipo?: string; p?: string }> }) {
-  const { q = "", etapa = "", tipo = "", p = "1" } = await searchParams;
+export default async function Expedientes({ searchParams }: { searchParams: Promise<{ q?: string; etapa?: string; estatus?: string; revisar?: string; tipo?: string; orden?: string; p?: string }> }) {
+  const sp = await searchParams;
   const sesion = await requerirSesion();
-  const pagina = Math.max(1, Number(p) || 1);
-  const t = q.trim();
-  const where: Prisma.ExpedienteWhereInput = {
-    ...(etapa && { etapa }),
-    ...(tipo && { tipo }),
-    ...(t && {
-      OR: [
-        { denominacion: { contains: t, mode: "insensitive" as const } },
-        { numeroExpediente: { contains: t, mode: "insensitive" as const } },
-        { numeroRegistro: { contains: t, mode: "insensitive" as const } },
-        { cliente: { nombre: { contains: t, mode: "insensitive" as const } } },
-      ],
-    }),
-  };
-  const [total, items, conteo] = await Promise.all([
-    db.expediente.count({ where }),
-    db.expediente.findMany({
-      where,
-      include: { cliente: { select: { id: true, nombre: true } } },
-      orderBy: [{ actualizado: "desc" }, { numeroExpediente: "desc" }],
-      skip: (pagina - 1) * POR_PAGINA,
-      take: POR_PAGINA,
-    }),
-    db.expediente.groupBy({ by: ["etapa"], _count: true }),
-  ]);
-  const porEtapa = Object.fromEntries(conteo.map((c) => [c.etapa, c._count]));
-  const paginas = Math.ceil(total / POR_PAGINA);
-  const url = (cambios: Record<string, string>) => {
-    const s = new URLSearchParams({ q, etapa, tipo, p: String(pagina), ...cambios });
-    for (const [k, v] of [...s.entries()]) if (!v || (k === "p" && v === "1")) s.delete(k);
-    return `/expedientes${s.size ? `?${s}` : ""}`;
-  };
+  const estatus = sp.estatus ?? (sp.etapa ? DE_ETAPA[sp.etapa] ?? sp.etapa : "");
+  const [todas, barrido] = await Promise.all([marcasConEstatus(), estadoBarrido()]);
+  const q = normalizarNombre(sp.q ?? "");
+  const base = (sp.revisar && sp.revisar in REVISAR ? porRevisar(todas)[sp.revisar] : todas)
+    .filter(({ m }) => (!sp.tipo || m.tipo === sp.tipo) && (!q || normalizarNombre(`${m.denominacion} ${m.cliente.nombre} ${m.titular ?? ""} ${m.numeroExpediente ?? ""} ${m.numeroRegistro ?? ""}`).includes(q)));
+  const conteo = contarEstatus(base.map((x) => x.est));
+  const lista = base.filter((x) => !estatus || x.est.id === estatus);
+  const orden = sp.orden ?? "";
+  // (las duplicadas se quedan juntas)
+  if (orden || sp.revisar !== "duplicadas") lista.sort((a, b) =>
+    orden === "marca" ? a.m.denominacion.localeCompare(b.m.denominacion, "es") : orden === "cliente" ? a.m.cliente.nombre.localeCompare(b.m.cliente.nombre, "es")
+    : orden === "vigencia" ? (a.m.fechaVigencia?.getTime() ?? Infinity) - (b.m.fechaVigencia?.getTime() ?? Infinity) : (b.m.ultimaActImpiFecha?.getTime() ?? 0) - (a.m.ultimaActImpiFecha?.getTime() ?? 0));
+  const pagina = Math.max(1, Number(sp.p) || 1);
+  const url = conFiltros("/expedientes", { q: sp.q, estatus: estatus || undefined, revisar: sp.revisar, tipo: sp.tipo, orden: sp.orden });
 
   return (
     <>
-      <Encabezado titulo="Clientes y marcas" subtitulo={`${total.toLocaleString("es-MX")} marcas · da clic en una para abrir el perfil del cliente`}>
+      <Encabezado titulo="Clientes" subtitulo={`${lista.length.toLocaleString("es-MX")} marcas administradas · al abrir una entras al perfil de su cliente`}>
         <VistaClientesMarcas activa="marcas" />
-        <ActualizarTodas barrido={await estadoBarrido()} esAdmin={sesion.rol === "ADMIN"} />
+        <ActualizarTodas barrido={barrido} esAdmin={sesion.rol === "ADMIN"} />
       </Encabezado>
-
-      <div className="mb-3 flex gap-1.5 overflow-x-auto pb-1">
-        <Link href={url({ etapa: "", p: "1" })} className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium ${!etapa ? "bg-carbon text-white" : "bg-white text-neutral-600 ring-1 ring-black/10"}`}>Todas</Link>
-        {Object.entries(ETAPAS).map(([k, v]) => (
-          <Link key={k} href={url({ etapa: k, p: "1" })} className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium ${etapa === k ? "bg-carbon text-white" : "bg-white text-neutral-600 ring-1 ring-black/10"}`}>
-            {v} <span className="opacity-50">{porEtapa[k] ?? 0}</span>
-          </Link>
-        ))}
-      </div>
-
-      <form className="mb-4 flex flex-wrap gap-2">
-        <input name="q" defaultValue={q} placeholder="Buscar por marca, cliente, expediente o registro" className="input max-w-md" />
-        <select name="tipo" defaultValue={tipo} className="input w-auto">
-          <option value="">Todos los tipos</option>
-          {Object.entries(TIPOS_EXPEDIENTE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-        </select>
-        {etapa && <input type="hidden" name="etapa" value={etapa} />}
-        <button className="btn">Buscar</button>
+      {sp.revisar && sp.revisar in REVISAR && <p className="mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-amber-50 px-4 py-2.5 text-sm text-amber-900"><b>{REVISAR[sp.revisar].txt}.</b> {REVISAR[sp.revisar].ayuda}. <Link href={url({ revisar: undefined, p: undefined })} className="font-medium underline">Ver todas las marcas</Link></p>}
+      <Pildoras etiqueta="Estatus" activa={estatus} url={(id) => url({ estatus: id || undefined, p: undefined })} opciones={[{ id: "", txt: "Todas", n: base.length }, ...IDS_ESTATUS.map((k) => ({ id: k, txt: ESTATUS[k].txt, n: conteo[k] }))]} />
+      <form className="my-4 flex flex-wrap items-end gap-2" role="search">
+        {estatus && <input type="hidden" name="estatus" value={estatus} />}{sp.revisar && <input type="hidden" name="revisar" value={sp.revisar} />}
+        <label className="min-w-0 flex-1 basis-60 sm:max-w-md"><span className="label">Buscar</span><input name="q" defaultValue={sp.q} placeholder="Marca, cliente, titular, expediente o registro" className="input min-h-10" /></label>
+        <label><span className="label">Tipo</span><select name="tipo" defaultValue={sp.tipo ?? ""} className="input min-h-10 w-auto"><option value="">Todos</option>{Object.entries(TIPOS_EXPEDIENTE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+        <label><span className="label">Orden</span><select name="orden" defaultValue={orden} className="input min-h-10 w-auto"><option value="">Movimiento más reciente</option><option value="marca">Marca</option><option value="cliente">Cliente</option><option value="vigencia">Vigencia más próxima</option></select></label>
+        <button className="btn min-h-10">Aplicar</button>
+        {(sp.q || sp.tipo || orden) && <Link href={url({ q: undefined, tipo: undefined, orden: undefined })} className="btn min-h-10">Limpiar</Link>}
       </form>
-
       <div className="card overflow-x-auto">
-        <table className="w-full min-w-[760px] text-sm">
-          <thead className="border-b border-linea">
-            <tr><th className="th">Marca</th><th className="th">Cliente</th><th className="th">Expediente</th><th className="th">Etapa</th><th className="th">Última actualización IMPI</th></tr>
-          </thead>
+        <table className="w-full min-w-[820px] text-sm">
+          <thead className="border-b border-linea"><tr><th className="th">Marca</th><th className="th">Cliente</th><th className="th">Expediente</th><th className="th">Estatus</th><th className="th">Vigencia</th><th className="th">Último movimiento en el IMPI</th></tr></thead>
           <tbody className="divide-y divide-black/5">
-            {items.map((e) => (
-              <tr key={e.id} className="hover:bg-neutral-50">
-                <td className="td">
-                  <Link href={`/clientes/${e.cliente.id}?marca=${e.id}`} className="font-medium hover:underline">{e.denominacion}</Link>
-                  {e.tipo !== "MARCA" && <span className="ml-1.5 text-xs text-neutral-400">{TIPOS_EXPEDIENTE[e.tipo]}</span>}
-                </td>
-                <td className="td"><Link href={`/clientes/${e.cliente.id}`} className="text-neutral-600 hover:underline">{e.cliente.nombre}</Link></td>
-                <td className="td whitespace-nowrap text-neutral-600">
-                  {e.numeroExpediente ?? <span className="text-neutral-300">s/n</span>}
-                  {e.numeroRegistro && <span className="block text-xs text-neutral-400">Reg. {e.numeroRegistro}</span>}
-                </td>
-                <td className="td"><Etapa etapa={e.etapa} desistio={e.desistio} /></td>
-                <td className="td max-w-[280px] text-xs">
-                  {e.ultimaActImpi && e.ultimaActImpiFecha ? (
-                    <>
-                      <span className={`mr-1 rounded px-1 py-0.5 text-[10px] font-semibold ${e.ultimaActImpiDe === "IMPI" ? "bg-violet-100 text-violet-800" : "bg-sky-100 text-sky-800"}`}>
-                        {e.ultimaActImpiDe === "IMPI" ? "IMPI contestó" : "Ingresado"}
-                      </span>
-                      <span className="text-neutral-500">{fmtFecha(e.ultimaActImpiFecha)}</span>
-                      <span className="block truncate text-neutral-600" title={e.ultimaActImpi}>{e.ultimaActImpi}</span>
-                    </>
-                  ) : (
-                    <span className="block truncate text-neutral-400">{e.ultimoEstatus ?? "—"}</span>
-                  )}
-                </td>
+            {lista.slice((pagina - 1) * POR_PAGINA, pagina * POR_PAGINA).map(({ m, est }) => (
+              <tr key={m.id} className="hover:bg-neutral-50">
+                <td className="td"><Link href={`/clientes/${m.clienteId}?marca=${m.id}`} className="font-medium hover:underline">{m.denominacion}</Link>{m.tipo !== "MARCA" && <span className="ml-1.5 text-xs text-neutral-400">{TIPOS_EXPEDIENTE[m.tipo]}</span>}</td>
+                <td className="td"><Link href={`/clientes/${m.clienteId}`} className="text-neutral-600 hover:underline">{m.cliente.nombre}</Link></td>
+                <td className="td whitespace-nowrap text-neutral-600">{m.numeroExpediente ?? <span className="text-neutral-400">s/n</span>}{m.numeroRegistro && <span className="block text-xs text-neutral-400">Reg. {m.numeroRegistro}</span>}</td>
+                <td className="td"><EstatusMarca e={est} corto /></td>
+                <td className="td whitespace-nowrap text-neutral-600">{m.fechaVigencia ? fmtFecha(m.fechaVigencia) : est.faltaVigencia ? <span className="text-xs text-amber-700">Falta, revisar</span> : "—"}</td>
+                <td className="td max-w-[280px] text-xs">{m.ultimaActImpi && m.ultimaActImpiFecha ? <><span className="text-neutral-500">{fmtFecha(m.ultimaActImpiFecha)} · {m.ultimaActImpiDe === "IMPI" ? "contestó el IMPI" : "ingresado"}</span><span className="block truncate text-neutral-600" title={m.ultimaActImpi}>{m.ultimaActImpi}</span></> : <span className="block truncate text-neutral-400">{m.ultimoEstatus ?? "—"}</span>}</td>
               </tr>
             ))}
           </tbody>
         </table>
-        {items.length === 0 && <Vacio>No hay marcas con esos filtros.</Vacio>}
+        {lista.length === 0 && <Vacio>No hay marcas con esos filtros.</Vacio>}
       </div>
-
-      {paginas > 1 && (
-        <div className="mt-4 flex items-center justify-between text-sm">
-          <span className="text-neutral-500">Página {pagina} de {paginas}</span>
-          <div className="flex gap-2">
-            {pagina > 1 && <Link href={url({ p: String(pagina - 1) })} className="btn">← Anterior</Link>}
-            {pagina < paginas && <Link href={url({ p: String(pagina + 1) })} className="btn">Siguiente →</Link>}
-          </div>
-        </div>
-      )}
+      <Paginas pagina={pagina} total={lista.length} porPagina={POR_PAGINA} url={(p) => url({ p: String(p) })} />
     </>
   );
 }

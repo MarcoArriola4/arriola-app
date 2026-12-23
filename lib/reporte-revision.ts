@@ -4,15 +4,17 @@ import type { PrismaClient } from "@prisma/client";
 import { expedientesDelBarrido, type Omitida } from "./marcanet/seleccion";
 import { concesionesRecientes } from "./concesiones";
 import { fmtFecha } from "./catalogos";
+import { SELECT_ESTATUS, estatusDe, textoEstatus } from "./estatus";
+import { fallasDesde, sinRepetir } from "./fallas-revision";
 
 export type Revision = { clave: string; modo: string; inicio: Date; fin: Date | null; revisadas: number; total: number; errores: number; enCurso: boolean };
 
-const MODO: Record<string, string> = { BARRIDO: "Búsqueda completa", NOCTURNO: "Revisión automática", ACTIVOS: "Revisión de contestaciones vendidas sin presentar", MANUAL: "Revisión manual" };
+const MODO: Record<string, string> = { BARRIDO: "Búsqueda completa", NOCTURNO: "Revisión automática", ACTIVOS: "Revisión de contestaciones vendidas sin presentar", MANUAL: "Revisión manual", PENDIENTES: "Revisión diaria de pendientes por presentar", MARCAS: "Marcas pedidas a mano", VIGENCIA: "Llenado gradual de la vigencia", EXPEDIENTE: "Una sola marca" };
 export const nombreModo = (m: string) => MODO[m] ?? m;
 
 /** Revisiones recientes (los bloques de una misma búsqueda completa se juntan en una). */
 export async function listarRevisiones(db: PrismaClient, max = 20): Promise<Revision[]> {
-  const corridas = await db.syncMarcanet.findMany({ where: { modo: { in: ["BARRIDO", "NOCTURNO", "ACTIVOS", "MANUAL"] }, consultados: { gt: 0 } }, orderBy: { inicio: "desc" }, take: 400 });
+  const corridas = await db.syncMarcanet.findMany({ where: { modo: { in: ["BARRIDO", "NOCTURNO", "ACTIVOS", "MANUAL", "PENDIENTES", "MARCAS", "VIGENCIA"] }, OR: [{ consultados: { gt: 0 } }, { errores: { gt: 0 } }] }, orderBy: { inicio: "desc" }, take: 400 });
   const out: Revision[] = [];
   for (const c of corridas) {
     // Los tramos de la app de una misma revisión de oficios (separados por < 30 min) también se juntan
@@ -37,7 +39,7 @@ type MarcaBreve = { id: string; clienteId: string; denominacion: string; numeroE
 
 export type DatosRevision = {
   revision: Revision;
-  novedades: { ganadas: MarcaBreve[]; negadas: MarcaBreve[]; abandonadas: MarcaBreve[]; oficios: MarcaBreve[]; contestadas: MarcaBreve[] };
+  novedades: { ganadas: MarcaBreve[]; negadas: MarcaBreve[]; abandonadas: MarcaBreve[]; oficios: MarcaBreve[]; contestadas: MarcaBreve[]; cambios: MarcaBreve[] };
   noRevisadas: { perdidas: (Omitida & { cliente: string })[]; registradas: (Omitida & { cliente: string })[] };
   conError: MarcaBreve[];
   /** marcas concedidas hace -90 días (para avisar al cliente y vender el título) */
@@ -90,11 +92,14 @@ export async function datosRevision(db: PrismaClient, revision: Revision): Promi
   const registradas = conCliente.filter((o) => o.motivo === "REGISTRADA").sort((a, b) => (a.proximaRevision?.getTime() ?? Infinity) - (b.proximaRevision?.getTime() ?? Infinity));
 
   // Marcas que no se pudieron consultar en esta revisión
-  const errores = await db.expediente.findMany({
-    where: { marcanetError: { not: null }, marcanetSync: enVentana },
-    select: { id: true, clienteId: true, denominacion: true, numeroExpediente: true, marcanetError: true, marcanetSync: true, cliente: { select: { nombre: true } } },
+  const conError = sinRepetir(await fallasDesde(db, desde, hasta)).map((e) => ({ id: e.id, clienteId: e.clienteId, denominacion: e.denominacion, numeroExpediente: e.numeroExpediente, cliente: e.cliente, fecha: e.fecha, detalle: e.error }));
+
+  // Otros cambios guardados en esta revisión (estatus, vigencia, registro…), con su estatus de hoy
+  const cambiadas = await db.revisionMarca.findMany({
+    where: { ok: true, cambios: { not: null }, fecha: enVentana },
+    include: { expediente: { select: { ...SELECT_ESTATUS, id: true, denominacion: true, clienteId: true, numeroExpediente: true, cliente: { select: { nombre: true } } } } }, orderBy: { fecha: "desc" },
   });
-  const conError = errores.map((e) => ({ id: e.id, clienteId: e.clienteId, denominacion: e.denominacion, numeroExpediente: e.numeroExpediente, cliente: e.cliente.nombre, fecha: e.marcanetSync, detalle: e.marcanetError ?? "" }));
+  const cambios: MarcaBreve[] = cambiadas.map((c) => ({ id: c.expediente.id, clienteId: c.expediente.clienteId, denominacion: c.expediente.denominacion, numeroExpediente: c.expediente.numeroExpediente, cliente: c.expediente.cliente.nombre, fecha: c.fecha, detalle: `${c.cambios} · Hoy: ${textoEstatus(estatusDe(c.expediente))}` }));
 
   // Últimos 3 meses: lo que se contrató y lo que falta (pagar, trabajar, presentar…)
   const ahora = new Date();
@@ -122,7 +127,7 @@ export async function datosRevision(db: PrismaClient, revision: Revision): Promi
   return {
     revision,
     concedidas90,
-    novedades: { ganadas, negadas, abandonadas, oficios: otros, contestadas },
+    novedades: { ganadas, negadas, abandonadas, oficios: otros, contestadas, cambios },
     noRevisadas: { perdidas, registradas },
     conError,
     tresMeses: {

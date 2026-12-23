@@ -2,254 +2,165 @@ import Link from "next/link";
 import { ArrowRight, Bell, CheckCircle2 } from "lucide-react";
 import { db } from "@/lib/db";
 import { requerirSesion } from "@/lib/auth";
-import { ESTADOS_TRABAJO, TIPOS_SERVICIO, mxn } from "@/lib/catalogos";
-import { diasRestantes, fechaLimiteDDU, siguientePlazo } from "@/lib/plazos";
-import { vigenciaDe } from "@/lib/cumplimiento";
+import { TIPOS_OFICIO, fmtFecha } from "@/lib/catalogos";
 import { cargarInhabiles } from "@/lib/inhabiles";
-import { SEGUIMIENTOS_DEUDA } from "@/lib/catalogos";
-import { FilaDeudor, type Deudor } from "@/components/seguimiento-deuda";
+import { ESTATUS, IDS_ESTATUS, contarEstatus } from "@/lib/estatus";
+import { vencimientos } from "@/lib/consultas";
+import { fmtFechaHora, pendientesPorPresentar } from "@/lib/pendientes";
+import { DIAS_NOVEDAD, REVISAR, marcasConEstatus, novedades, porRevisar } from "@/lib/panel";
+import { FilaPendiente } from "@/components/pendiente";
+import { Plazo, PlazoOficio } from "@/components/ui";
 
 export const metadata = { title: "Inicio" };
 
-const PENDIENTES_TRABAJO = ["PENDIENTE", "VOBO", "PRESENTAR", "PAGAR_SISTEMA"];
-const ACTIVAS = ["RECIBIDA", "AVISADO", "EN_TRABAJO", "PAGAR_SISTEMA"];
-
 export default async function Inicio({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
-  const [sesion, { error }] = await Promise.all([requerirSesion(), searchParams]);
-  const verPagos = sesion.permisos.has("ver_pagos");
+  const [sesion, { error }, inhabiles] = await Promise.all([requerirSesion(), searchParams, cargarInhabiles()]);
   const ahora = new Date();
-  const desde = new Date(Date.UTC(ahora.getFullYear(), ahora.getMonth(), 1));
-  const hasta = new Date(Date.UTC(ahora.getFullYear(), ahora.getMonth() + 1, 1));
-  const desdeAnterior = new Date(Date.UTC(ahora.getFullYear(), ahora.getMonth() - 1, 1));
-  const hace12m = new Date(Date.UTC(ahora.getFullYear() - 1, ahora.getMonth(), 1));
-
-  const [recordatorios, delMes, delMesAnterior, deudas, trabajos, inhabiles] = await Promise.all([
+  const [recordatorios, pendientes, nov, marcas, vence, noContratadas] = await Promise.all([
     db.recordatorio.findMany({ where: { usuarioId: sesion.id, hecho: false, recordarEn: { lte: ahora } }, orderBy: { recordarEn: "asc" }, take: 3 }),
-    db.servicio.findMany({ where: { fechaContratacion: { gte: desde, lt: hasta } }, select: { costo: true, pagado: true } }),
-    db.servicio.count({ where: { fechaContratacion: { gte: desdeAnterior, lt: desde } } }),
-    verPagos
-      ? db.servicio.findMany({
-          where: { costo: { gt: 0 }, estadoPago: { not: "PAGADO" }, fechaContratacion: { gte: hace12m } },
-          select: { costo: true, pagado: true, expediente: { select: { clienteId: true, cliente: { select: { nombre: true, seguimiento: true, seguimientoNota: true, seguimientoFecha: true, seguimientoAutor: true } } } } },
-        })
-      : Promise.resolve([]),
-    // Trabajos contratados que aún no se presentan
-    db.servicio.findMany({
-      where: { estadoTrabajo: { in: PENDIENTES_TRABAJO } },
-      select: {
-        id: true, tipo: true, estadoTrabajo: true, fechaContratacion: true, avance: true,
-        notificacion: { select: { tipo: true, fechaLimite: true, fechaLimiteRevision: true, estado: true, pendienteNotificar: true } },
-        expediente: {
-          select: {
-            id: true, denominacion: true, clienteId: true, fechaConcesion: true, desistio: true,
-            cliente: { select: { nombre: true } },
-            notificaciones: { where: { estado: { in: ACTIVAS } }, select: { tipo: true, fechaLimite: true, fechaLimiteRevision: true, estado: true, pendienteNotificar: true }, orderBy: { fechaNotificacion: "desc" }, take: 1 },
-          },
-        },
-      },
-    }),
-    cargarInhabiles(),
+    pendientesPorPresentar(db, inhabiles),
+    novedades(ahora),
+    marcasConEstatus(),
+    vencimientos({ desdeDias: -30, hastaDias: 90 }),
+    db.marcaNoContratada.count({ where: { revisar: { not: null }, expedienteId: null } }),
   ]);
-
-  // Ventas del mes
-  const vendido = delMes.reduce((a, s) => a + (s.costo ?? 0), 0);
-  const cobrado = delMes.reduce((a, s) => a + s.pagado, 0);
-
-  // Quién debe (últimos 12 meses). Los que dejaron de contestar o ya no quieren se apartan (no estorban en Inicio).
-  const porCliente = new Map<string, Deudor>();
-  for (const s of deudas) {
-    const saldo = Math.max(0, (s.costo ?? 0) - s.pagado);
-    if (!saldo) continue;
-    const cl = s.expediente.cliente;
-    const c = porCliente.get(s.expediente.clienteId) ?? {
-      id: s.expediente.clienteId, nombre: cl.nombre, debe: 0,
-      seguimiento: cl.seguimiento, nota: cl.seguimientoNota, fecha: cl.seguimientoFecha?.toISOString() ?? null, autor: cl.seguimientoAutor,
-    };
-    c.debe += saldo;
-    porCliente.set(s.expediente.clienteId, c);
-  }
-  const todosDeudores = [...porCliente.values()].sort((a, b) => b.debe - a.debe);
-  const esActivo = (d: Deudor) => !d.seguimiento || SEGUIMIENTOS_DEUDA[d.seguimiento]?.activo !== false;
-  // Primero los que dijeron que van a pagar, luego los que aún no tienen seguimiento (cada grupo por monto)
-  const deudores = todosDeudores.filter(esActivo).sort((a, b) => Number(b.seguimiento === "VA_A_PAGAR") - Number(a.seguimiento === "VA_A_PAGAR") || b.debe - a.debe);
-  const inactivos = todosDeudores.filter((d) => !esActivo(d));
-  const totalDeuda = deudores.reduce((a, c) => a + c.debe, 0);
-  const totalInactivos = inactivos.reduce((a, c) => a + c.debe, 0);
-
-  // Trabajos por presentar: con fecha límite (contestaciones, DDU, renovaciones) o con días desde que se contrató
-  const lista = trabajos
-    .filter((s) => !s.expediente.desistio)
-    .map((s) => {
-      const oficio = s.notificacion && ACTIVAS.includes(s.notificacion.estado) ? s.notificacion : s.tipo === "CONTESTACION" ? s.expediente.notificaciones[0] ?? null : null;
-      let limite: Date | null = null;
-      if (oficio && !oficio.pendienteNotificar) limite = siguientePlazo(oficio).fecha;
-      else if (s.tipo === "DDU" && s.expediente.fechaConcesion) limite = fechaLimiteDDU(s.expediente.fechaConcesion, inhabiles);
-      else if (s.tipo === "RENOVACION" && s.expediente.fechaConcesion) limite = vigenciaDe(s.expediente.fechaConcesion);
-      const dias = limite ? diasRestantes(limite) : null;
-      const desdeContrato = s.fechaContratacion ? -diasRestantes(s.fechaContratacion) : null;
-      return { ...s, limite, dias, desdeContrato };
-    })
-    // Todo lo pendiente aparece. Lo viejo del Excel que nunca se actualizó (vencido hace más de 30 días o contratado
-    // hace más de un año) va al final, marcado como antiguo, para que no tape lo urgente.
-    .map((s) => ({ ...s, antiguo: s.dias != null ? s.dias < -30 : s.desdeContrato == null || s.desdeContrato > 365 }))
-    .sort((a, b) => Number(a.antiguo) - Number(b.antiguo) || (a.dias ?? 9999) - (b.dias ?? 9999) || (b.desdeContrato ?? 0) - (a.desdeContrato ?? 0));
-  const venceProximo = lista.filter((s) => s.dias != null && s.dias <= 15 && !s.antiguo).length;
-
-  const h = ahora.getHours();
+  const abiertos = pendientes.filter((p) => !p.e.antiguo && p.e.situacion === "ABIERTO");
+  const urgentes = abiertos.filter((p) => p.e.color === "rojo");
+  const sinConfirmar = pendientes.filter((p) => p.e.situacion === "SIN_CONFIRMAR").length;
+  const antiguos = pendientes.filter((p) => p.e.antiguo).length;
+  const conteo = contarEstatus(marcas.map((x) => x.est));
+  const revisar = porRevisar(marcas);
+  const ultima = marcas.reduce<Date | null>((a, x) => (x.m.marcanetSync && !x.m.marcanetError && (!a || x.m.marcanetSync > a) ? x.m.marcanetSync : a), null);
+  const h = Number(ahora.toLocaleString("en-US", { hour: "numeric", hour12: false, timeZone: "America/Mexico_City" })) % 24;
   const saludo = h < 12 ? "Buenos días" : h < 19 ? "Buenas tardes" : "Buenas noches";
-  const hoy = ahora.toLocaleDateString("es-MX", { weekday: "long", day: "numeric", month: "long" });
-  const nombreMes = desde.toLocaleDateString("es-MX", { month: "long", timeZone: "UTC" });
+  const novedadesImpi = [
+    { t: "Oficios nuevos", n: nov.nuevos.length, href: "/notificaciones", items: nov.nuevos.map((n) => ({ id: n.id, m: n.expediente, d: TIPOS_OFICIO[n.tipo] ?? n.tipo, extra: <PlazoOficio n={n} /> })) },
+    { t: "Sin avisar al cliente", n: nov.sinAvisar.length, href: "/notificaciones", items: nov.sinAvisar.map((n) => ({ id: n.id, m: n.expediente, d: TIPOS_OFICIO[n.tipo] ?? n.tipo, extra: <PlazoOficio n={n} /> })) },
+    ...([["Concesiones", nov.concesiones, "/comercial/oportunidades?ver=titulos"], ["Negativas", nov.negativas, "/comercial/oportunidades?ver=negativas"], ["Abandonos", nov.abandonos, "/expedientes?estatus=ABANDONADA"]] as const).map(([t, l, href]) => ({
+      t, n: l.length, href, items: l.map((o) => ({ id: o.id, m: o.expediente, d: o.descripcion, extra: <span className="cifra text-xs text-neutral-500">{fmtFecha(o.fechaNotificacion ?? o.fechaOficio)}</span> })),
+    })),
+  ];
+  const porVencer = vence.filter((v) => !v.contratada);
 
   return (
-    <div className="mx-auto max-w-5xl pt-2">
-      {error === "solo-admin" && <p className="mb-4 rounded-lg bg-red-50 px-4 py-2.5 text-sm text-red-700">Esa sección es solo para administradores.</p>}
-      {error === "sin-permiso" && <p className="mb-4 rounded-lg bg-red-50 px-4 py-2.5 text-sm text-red-700">No tienes permiso para esa sección. Pídeselo al administrador.</p>}
+    <div className="space-y-9">
+      {error === "solo-admin" && <p role="alert" className="rounded-lg bg-red-50 px-4 py-2.5 text-sm text-red-700">Esa sección es solo para administradores.</p>}
+      {error === "sin-permiso" && <p role="alert" className="rounded-lg bg-red-50 px-4 py-2.5 text-sm text-red-700">No tienes permiso para esa sección. Pídeselo al administrador.</p>}
 
-      <header className="mb-8">
-        <p className="text-xs font-medium uppercase tracking-[0.14em] text-neutral-400 first-letter:uppercase">{hoy}</p>
-        <h1 className="mt-1 font-titulo text-4xl font-semibold tracking-tight text-carbon">{saludo}, {sesion.nombre.split(" ")[0]}</h1>
-        <p className="mt-1.5 text-[15px] text-neutral-500">
-          {venceProximo
-            ? `${venceProximo} ${venceProximo === 1 ? "trabajo contratado vence" : "trabajos contratados vencen"} en los próximos 15 días.`
-            : lista.length
-              ? `${lista.length} trabajos contratados por presentar; ninguno vence en los próximos 15 días.`
-              : "No hay trabajos contratados pendientes de presentar."}
-        </p>
+      <header className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <h1 className="font-titulo text-[2rem] font-semibold leading-tight tracking-tight text-carbon">{saludo}, {sesion.nombre.split(" ")[0]}</h1>
+        <p className="text-sm text-neutral-500 first-letter:uppercase">{ahora.toLocaleDateString("es-MX", { weekday: "long", day: "numeric", month: "long", timeZone: "America/Mexico_City" })}</p>
       </header>
 
       {recordatorios.length > 0 && (
-        <Link href="/notas" className="mb-6 flex items-center gap-3 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm text-amber-900 transition hover:bg-amber-50">
-          <Bell size={16} className="shrink-0 text-amber-600" />
+        <Link href="/notas" className="!mt-5 flex items-center gap-3 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm text-amber-900 transition hover:bg-amber-50">
+          <Bell size={16} className="shrink-0 text-amber-600" aria-hidden />
           <span className="min-w-0 flex-1 truncate">{recordatorios.map((r) => r.texto).join(" · ")}</span>
-          <ArrowRight size={15} className="shrink-0 opacity-60" />
+          <ArrowRight size={15} className="shrink-0 opacity-60" aria-hidden />
         </Link>
       )}
 
-      {/* Resumen del mes */}
-      <h2 className="mb-3 px-1 rotulo text-xs first-letter:uppercase">Resumen de {nombreMes}</h2>
-      <div className="mb-8 grid gap-3 sm:grid-cols-3">
-        <Link href="/contrataciones" className="card group block px-5 py-4 transition duration-150 hover:-translate-y-0.5 hover:border-black/15 hover:shadow-flotante">
-          <p className="text-xs text-neutral-500">Ventas del mes</p>
-          <p className="cifra mt-1 text-3xl font-semibold tracking-tight">{delMes.length}</p>
-          <p className="mt-0.5 text-xs text-neutral-500">
-            {verPagos && <>{mxn.format(vendido)} vendido · </>}
-            {delMes.length >= delMesAnterior ? "▲" : "▼"} {delMesAnterior} el mes pasado
-          </p>
-        </Link>
-        {verPagos && (
-          <Link href="/contrataciones" className="card group block px-5 py-4 transition duration-150 hover:-translate-y-0.5 hover:border-black/15 hover:shadow-flotante">
-            <p className="text-xs text-neutral-500">Cobrado este mes</p>
-            <p className="cifra mt-1 text-3xl font-semibold tracking-tight text-marca-oscuro">{mxn.format(cobrado)}</p>
-            <p className="mt-0.5 text-xs text-neutral-500">{vendido ? `${Math.round((cobrado / vendido) * 100)}% de lo vendido` : "Sin ventas aún"}</p>
-          </Link>
+      {/* 1. Urgente */}
+      <section>
+        <Titulo href="/pendientes" enlace={`Ver los ${abiertos.length} por presentar`} nota={[sinConfirmar && `${sinConfirmar} sin confirmar en IMPI`, antiguos && `${antiguos} antiguos por revisar`].filter(Boolean).join(" · ")}>
+          Urgente por presentar {urgentes.length > 0 && <span className="cifra ml-1 rounded-full bg-red-600 px-2 py-0.5 text-sm text-white">{urgentes.length}</span>}
+        </Titulo>
+        {abiertos.length === 0 ? (
+          <div className="card flex items-center justify-center gap-2 px-4 py-10 text-sm text-marca-oscuro"><CheckCircle2 size={18} aria-hidden /> Todo lo contratado ya se presentó.</div>
+        ) : (
+          <ul className="card divide-y divide-black/5 overflow-hidden">
+            {(urgentes.length ? urgentes : abiertos).slice(0, 7).map((p) => <FilaPendiente key={p.s.id} p={p} compacta editable={sesion.permisos.has("contrataciones")} />)}
+          </ul>
         )}
-        {verPagos && (
-          <Link href="/pagos?estado=pendientes" className="card group block px-5 py-4 transition duration-150 hover:-translate-y-0.5 hover:border-black/15 hover:shadow-flotante">
-            <p className="text-xs text-neutral-500">Te deben (últimos 12 meses)</p>
-            <p className={`mt-1 text-3xl font-semibold tracking-tight ${totalDeuda ? "text-red-600" : "text-neutral-300"}`}>{mxn.format(totalDeuda)}</p>
-            <p className="mt-0.5 text-xs text-neutral-500">
-              {deudores.length} {deudores.length === 1 ? "cliente activo" : "clientes activos"} con saldo
-              {inactivos.length > 0 && <> · +{mxn.format(totalInactivos)} apartados de {inactivos.length}</>}
-            </p>
-          </Link>
-        )}
-      </div>
+        {urgentes.length > 7 && <Link href="/pendientes?grupo=urgentes" className="mt-2 inline-block px-1 text-sm font-medium text-neutral-600 hover:text-black">Ver los otros {urgentes.length - 7} urgentes →</Link>}
+      </section>
 
-      <div className={`grid gap-6 ${verPagos && todosDeudores.length ? "lg:grid-cols-[minmax(0,1fr)_320px]" : ""}`}>
-        {/* Trabajos contratados por presentar */}
-        <section>
-          <div className="mb-3 flex items-baseline justify-between px-1">
-            <h2 className="rotulo text-xs">Contratado y sin presentar</h2>
-            <Link href="/contrataciones?vista=todo" className="text-sm text-neutral-500 hover:text-black">Ver todo →</Link>
-          </div>
-          {lista.length === 0 ? (
-            <div className="flex items-center justify-center gap-2 card px-4 py-12 text-sm text-marca-oscuro"><CheckCircle2 size={18} /> Todo lo contratado ya se presentó.</div>
-          ) : (
-            <>
-              <ul className="card overflow-hidden">
-                {lista.slice(0, 8).map((s, i) => <FilaTrabajo key={s.id} s={s} primero={i === 0} />)}
+      {/* 2. Novedades del IMPI */}
+      <section>
+        <Titulo href="/actualizaciones" enlace="Centro de actualizaciones" nota={`Últimos ${DIAS_NOVEDAD} días`}>Novedades del IMPI</Titulo>
+        <div className="card divide-y divide-black/5 overflow-hidden">
+          {novedadesImpi.map((x) => (
+            <details key={x.t} className="group">
+              <summary className={`flex min-h-12 cursor-pointer list-none items-center gap-3 px-4 py-2.5 text-sm [&::-webkit-details-marker]:hidden ${x.n ? "hover:bg-neutral-50" : "pointer-events-none"}`} tabIndex={x.n ? 0 : -1}>
+                <span className={`cifra w-9 text-right text-xl font-semibold ${x.n ? "text-carbon" : "text-neutral-300"}`}>{x.n}</span>
+                <span className={x.n ? "font-medium" : "text-neutral-500"}>{x.t}</span>
+                {x.n > 0 && <span className="ml-auto text-xs text-neutral-500"><span className="group-open:hidden">Ver ↓</span><span className="hidden group-open:inline">Ocultar ↑</span></span>}
+              </summary>
+              <ul className="divide-y divide-black/5 border-t border-black/5 bg-neutral-50/60">
+                {x.items.slice(0, 8).map((i) => (
+                  <li key={i.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2 pl-16 pr-4 text-sm">
+                    <div className="min-w-0 flex-1 basis-52">
+                      <Link href={`/clientes/${i.m.clienteId}?marca=${i.m.id}`} className="font-medium hover:underline">{i.m.denominacion}</Link>
+                      <span className="block truncate text-xs text-neutral-500">{i.m.cliente.nombre} · {i.d}</span>
+                    </div>
+                    {i.extra}
+                  </li>
+                ))}
+                <li className="py-2 pl-16 pr-4"><Link href={x.href} className="text-sm font-medium text-neutral-600 hover:text-black">Abrir la lista completa →</Link></li>
               </ul>
-              {lista.length > 8 && (
-                <details className="group mt-2">
-                  <summary className="cursor-pointer list-none px-1 text-sm font-medium text-neutral-600 hover:text-black">
-                    <span className="group-open:hidden">Ver los {lista.length - 8} trabajos restantes ↓</span>
-                    <span className="hidden group-open:inline">Ocultar ↑</span>
-                  </summary>
-                  <ul className="mt-2 card overflow-hidden">
-                    {lista.slice(8).map((s, i) => <FilaTrabajo key={s.id} s={s} primero={i === 0} />)}
-                  </ul>
-                </details>
-              )}
-            </>
-          )}
+            </details>
+          ))}
+        </div>
+      </section>
+
+      {/* 3. Estado general */}
+      <section>
+        <Titulo href="/expedientes" enlace="Ver todas" nota={`${marcas.length.toLocaleString("es-MX")} marcas administradas`}>Estado general</Titulo>
+        <div className="mb-3 flex h-2.5 gap-0.5 overflow-hidden rounded-full" aria-hidden>
+          {IDS_ESTATUS.filter((k) => conteo[k]).map((k) => <span key={k} className={ESTATUS[k].punto} style={{ flexGrow: conteo[k] }} />)}
+        </div>
+        <ul className="grid grid-cols-2 gap-x-6 sm:grid-cols-4">
+          {IDS_ESTATUS.map((k) => (
+            <li key={k} className="border-b border-linea">
+              <Link href={`/expedientes?estatus=${k}`} className="flex min-h-14 items-center gap-2.5 py-2 transition hover:bg-black/[0.03]">
+                <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${ESTATUS[k].punto}`} aria-hidden />
+                <span className="min-w-0"><span className="cifra block text-xl font-semibold leading-tight">{conteo[k].toLocaleString("es-MX")}</span><span className="block text-xs text-neutral-600">{ESTATUS[k].txt}</span></span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-9 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] lg:gap-7">
+        {/* 4. Próximos vencimientos */}
+        <section>
+          <Titulo href="/vencimientos" enlace="Ver todos" nota={`${porVencer.filter((v) => v.tipo === "DDU").length} declaraciones · ${porVencer.filter((v) => v.tipo === "RENOVACION").length} renovaciones sin contratar en 90 días`}>Próximos vencimientos</Titulo>
+          <ul className="card divide-y divide-black/5 overflow-hidden">
+            {porVencer.length === 0 && <li className="px-4 py-8 text-center text-sm text-neutral-500">Nada vence en los próximos 90 días.</li>}
+            {porVencer.slice(0, 7).map((v) => (
+              <li key={v.expedienteId + v.tipo}>
+                <Link href={`/clientes/${v.clienteId}?marca=${v.expedienteId}`} className="flex items-center gap-3 px-4 py-2.5 text-sm hover:bg-neutral-50">
+                  <span className="min-w-0 flex-1"><span className="block truncate font-medium">{v.denominacion}</span><span className="block truncate text-xs text-neutral-500">{v.cliente} · {v.tipo === "DDU" ? "Declaración de uso" : "Renovación"} · {fmtFecha(v.fecha)}</span></span>
+                  <Plazo fecha={v.fecha} />
+                </Link>
+              </li>
+            ))}
+          </ul>
         </section>
 
-        {/* Quién debe */}
-        {verPagos && todosDeudores.length > 0 && (
-          <section>
-            <h2 className="mb-3 px-1 rotulo text-xs">Quién debe</h2>
-            {deudores.length > 0 ? (
-              <ul className="divide-y divide-black/[0.05] card overflow-hidden">
-                {deudores.slice(0, 6).map((d) => <li key={d.id}><FilaDeudor d={d} /></li>)}
-              </ul>
-            ) : (
-              <p className="card px-4 py-6 text-center text-sm text-neutral-500">Ningún cliente activo debe.</p>
-            )}
-            {deudores.length > 6 && (
-              <details className="group mt-2">
-                <summary className="cursor-pointer list-none px-1 text-sm font-medium text-neutral-600 hover:text-black">
-                  <span className="group-open:hidden">+{deudores.length - 6} clientes más ↓</span>
-                  <span className="hidden group-open:inline">Ocultar ↑</span>
-                </summary>
-                <ul className="mt-2 divide-y divide-black/[0.05] card overflow-hidden">
-                  {deudores.slice(6).map((d) => <li key={d.id}><FilaDeudor d={d} /></li>)}
-                </ul>
-              </details>
-            )}
-            {inactivos.length > 0 && (
-              <details className="group mt-4">
-                <summary className="cursor-pointer list-none px-1 text-xs font-medium text-neutral-500 hover:text-black">
-                  Dejaron de contestar o ya no quieren: {inactivos.length} · {mxn.format(totalInactivos)} <span className="group-open:hidden">↓</span><span className="hidden group-open:inline">↑</span>
-                </summary>
-                <ul className="mt-2 divide-y divide-black/[0.05] card overflow-hidden/70">
-                  {inactivos.map((d) => <li key={d.id}><FilaDeudor d={d} /></li>)}
-                </ul>
-              </details>
-            )}
-          </section>
-        )}
+        {/* 5. Revisar */}
+        <section>
+          <Titulo nota={ultima ? `Última consulta correcta: ${fmtFechaHora(ultima)}` : undefined}>Revisar</Titulo>
+          <ul className="card divide-y divide-black/5 overflow-hidden">
+            {Object.entries(REVISAR).map(([k, r]) => <Revisar key={k} n={revisar[k].length} txt={r.txt} ayuda={r.ayuda} href={k === "fallidas" ? "/actualizaciones?ver=fallidas" : `/expedientes?revisar=${k}`} />)}
+            <Revisar n={noContratadas} txt="No contratadas por confirmar" ayuda="Podrían ser una marca que ya administras" href="/comercial/oportunidades?ver=no-contratadas&estado=revisar" />
+          </ul>
+        </section>
       </div>
     </div>
   );
 }
 
-type Trabajo = {
-  id: string; tipo: string; estadoTrabajo: string | null; dias: number | null; desdeContrato: number | null; antiguo: boolean;
-  expediente: { id: string; clienteId: string; denominacion: string; cliente: { nombre: string } };
-};
-
-function FilaTrabajo({ s, primero }: { s: Trabajo; primero: boolean }) {
-  const urgente = !s.antiguo && s.dias != null && s.dias <= 7;
-  const pronto = !s.antiguo && s.dias != null && s.dias <= 30;
+function Titulo({ children, nota, href, enlace }: { children: React.ReactNode; nota?: string; href?: string; enlace?: string }) {
   return (
-    <li className={primero ? "" : "border-t border-black/[0.05]"}>
-      <Link href={`/clientes/${s.expediente.clienteId}?marca=${s.expediente.id}`} className={`flex items-center gap-4 px-5 py-3.5 transition hover:bg-neutral-50 ${s.antiguo ? "opacity-70" : ""}`}>
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-[15px] font-semibold">{s.expediente.denominacion}</p>
-          <p className="truncate text-xs text-neutral-500">{s.expediente.cliente.nombre} · {TIPOS_SERVICIO[s.tipo] ?? s.tipo}</p>
-        </div>
-        <span className="flex shrink-0 flex-col items-end gap-1">
-          <span className="flex items-center gap-1">
-            {s.antiguo && <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-[11px] font-medium text-neutral-500" title="Pendiente desde hace mucho: revisa si sigue vigente">Antiguo</span>}
-            <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${ESTADOS_TRABAJO[s.estadoTrabajo!]?.cls ?? ""}`}>{ESTADOS_TRABAJO[s.estadoTrabajo!]?.txt}</span>
-          </span>
-          <span className={`text-right text-xs font-medium ${urgente ? "text-red-600" : pronto ? "text-amber-700" : "text-neutral-500"}`}>
-            {s.dias != null
-              ? s.dias < 0 ? `Venció hace ${-s.dias} días` : s.dias === 0 ? "Vence hoy" : `Vence en ${s.dias} días`
-              : s.desdeContrato != null ? `Contratado hace ${s.desdeContrato} días` : "Sin fecha de contratación"}
-          </span>
-        </span>
-      </Link>
-    </li>
+    <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+      <div><h2 className="text-lg font-semibold tracking-tight">{children}</h2>{nota && <p className="text-xs text-neutral-500">{nota}</p>}</div>
+      {href && <Link href={href} className="text-sm font-medium text-neutral-600 hover:text-black">{enlace} →</Link>}
+    </div>
   );
+}
+
+function Revisar({ n, txt, ayuda, href }: { n: number; txt: string; ayuda: string; href: string }) {
+  const c = <><span className={`cifra w-11 shrink-0 text-right text-lg font-semibold ${n ? "text-carbon" : "text-neutral-300"}`}>{n.toLocaleString("es-MX")}</span><span className="min-w-0"><span className="block text-sm font-medium">{txt}</span><span className="block text-xs text-neutral-500">{ayuda}</span></span></>;
+  return <li>{n ? <Link href={href} className="flex items-center gap-3 px-4 py-2.5 hover:bg-neutral-50">{c}</Link> : <div className="flex items-center gap-3 px-4 py-2.5 opacity-60">{c}</div>}</li>;
 }

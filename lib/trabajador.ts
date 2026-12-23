@@ -7,7 +7,9 @@ import { DIA } from "./plazos";
 import { avanzarAuditoria } from "./marcanet/auditoria";
 import { MarcanetCuotaError } from "./marcanet/consulta";
 import { expedientesDelBarrido, marcasRevisionSemanal } from "./marcanet/seleccion";
-import { esFallaDeConexion, sincronizarExpediente } from "./marcanet/sincronizar";
+import { anotarFalla, esFallaDeConexion, faltaRevisar, sincronizarExpediente } from "./marcanet/sincronizar";
+import { expedientesPorVerificar } from "./pendientes";
+import { TIPOS_SIGNO } from "./catalogos";
 
 export const PRESUPUESTO_MS = 200 * 1000; // la función dura máx. 300 s: se deja margen
 const CANDADO_MS = 6 * 60 * 1000;
@@ -33,7 +35,8 @@ export async function hayTrabajo(db: PrismaClient) {
   const cfg = await db.configuracion.findUnique({ where: { id: "main" } });
   if (!cfg) return false;
   if (await db.auditoria.count({ where: { estado: { in: ["PENDIENTE", "BUSCANDO"] } } })) return true;
-  return !!(cfg.solicitudActivos || cfg.solicitudMarcas || cfg.solicitudBusqueda || (cfg.barridoInicio && !cfg.barridoTermino && !cfg.barridoPausa));
+  if ((await marcasSinVigencia(db)).length) return true;
+  return !!(cfg.solicitudActivos || cfg.solicitudPendientes || cfg.solicitudMarcas || cfg.solicitudBusqueda || (cfg.barridoInicio && !cfg.barridoTermino && !cfg.barridoPausa));
 }
 
 /**
@@ -49,6 +52,7 @@ export async function programarAutomatico(db: PrismaClient) {
     Object.assign(data, { barridoInicio: ahora, barridoTermino: null, barridoTotal: false });
   }
   if (!cfg.ultimaRevisionActivos || ahora.getTime() - cfg.ultimaRevisionActivos.getTime() > CADA_REVISION_SEMANAL_MS) data.solicitudActivos = ahora;
+  data.solicitudPendientes = ahora; // cada día se verifica en MARCanet lo contratado que falta presentar
   if (Object.keys(data).length) await db.configuracion.update({ where: { id: "main" }, data });
 }
 
@@ -64,7 +68,7 @@ async function revisarMarcas(db: PrismaClient, modo: string, pendientes: Awaited
     for (; i < pendientes.length && Date.now() < limite; i++) {
       const exp = pendientes[i];
       try {
-        const r = await sincronizarExpediente(db, exp, inhabiles);
+        const r = await sincronizarExpediente(db, exp, inhabiles, new Date(), sync.id);
         t.consultados++;
         t.nuevos += r.nuevos;
         t.contestados += r.contestados;
@@ -73,6 +77,7 @@ async function revisarMarcas(db: PrismaClient, modo: string, pendientes: Awaited
         if (e instanceof MarcanetCuotaError) throw e;
         const msg = e instanceof Error ? e.message : String(e);
         t.errores++;
+        await anotarFalla(db, exp.id, msg, sync.id);
         if (esFallaDeConexion(msg)) {
           // No cuenta como revisada (queda pendiente). Si MARCanet sigue sin responder, se pausa y se reintenta solo
           if (++sinConexion >= 3) {
@@ -83,7 +88,6 @@ async function revisarMarcas(db: PrismaClient, modo: string, pendientes: Awaited
           continue;
         }
         sinConexion = 0;
-        await db.expediente.update({ where: { id: exp.id }, data: { marcanetError: msg, marcanetSync: new Date() } });
       }
     }
   } catch (e) {
@@ -94,6 +98,22 @@ async function revisarMarcas(db: PrismaClient, modo: string, pendientes: Awaited
     await db.syncMarcanet.update({ where: { id: sync.id }, data: { ...t, total: pendientes.length, fin: new Date(), mensaje: mensaje ?? (i < pendientes.length ? `Tramo de la app: ${pendientes.length - i} siguen en el próximo tramo` : null) } });
   }
   return pendientes.length - i;
+}
+
+/** Cuántas registradas sin vigencia se consultan por día (para no gastar la cuota de MARCanet de golpe). */
+export const VIGENCIAS_POR_DIA = 150;
+
+/** Registradas a las que les falta la vigencia y que aún no se consultan desde que la app la guarda (hasta el tope del día). */
+export async function marcasSinVigencia(db: PrismaClient, hoy = new Date()) {
+  const inicioDia = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate());
+  const hechas = await db.syncMarcanet.aggregate({ where: { modo: "VIGENCIA", inicio: { gte: inicioDia } }, _sum: { consultados: true, errores: true } });
+  const cupo = VIGENCIAS_POR_DIA - (hechas._sum.consultados ?? 0) - (hechas._sum.errores ?? 0);
+  if (cupo <= 0) return [];
+  const lista = await db.expediente.findMany({
+    where: { tipo: { in: TIPOS_SIGNO }, etapa: "CONCEDIDA", desistio: null, fechaVigencia: null, marcanetIntento: null, numeroExpediente: { not: null } },
+    orderBy: { fechaConcesion: { sort: "asc", nulls: "last" } }, // las más antiguas primero: son las que antes vencen
+  });
+  return lista.filter((e) => valido(e.numeroExpediente)).slice(0, cupo);
 }
 
 const valido = (n: string | null) => /^\d{5,8}$/.test(n ?? "");
@@ -120,7 +140,7 @@ export async function trabajar(db: PrismaClient, limite = Date.now() + PRESUPUES
     //    no se presentan; las que no se han revisado desde que se pidió
     if (cfg.solicitudActivos) {
       const desde = cfg.solicitudActivos;
-      const pendientes = (await marcasRevisionSemanal(db)).filter((e) => !e.marcanetSync || e.marcanetSync < desde);
+      const pendientes = (await marcasRevisionSemanal(db)).filter((e) => faltaRevisar(e, desde));
       const faltan = pendientes.length ? await revisarMarcas(db, "ACTIVOS", pendientes, limite) : 0;
       if (faltan > 0) return true;
       await db.configuracion.update({ where: { id: "main" }, data: { solicitudActivos: null, ultimaRevisionActivos: new Date() } });
@@ -130,10 +150,19 @@ export async function trabajar(db: PrismaClient, limite = Date.now() + PRESUPUES
     if (cfg.solicitudMarcas) {
       const desde = cfg.solicitudMarcasEn ?? new Date(0);
       const ids = cfg.solicitudMarcas.split(",").filter(Boolean);
-      const pendientes = (await db.expediente.findMany({ where: { id: { in: ids }, OR: [{ marcanetSync: null }, { marcanetSync: { lt: desde } }] } })).filter((e) => valido(e.numeroExpediente));
+      const pendientes = (await db.expediente.findMany({ where: { id: { in: ids } } })).filter((e) => valido(e.numeroExpediente) && faltaRevisar(e, desde));
       const faltan = pendientes.length ? await revisarMarcas(db, "MARCAS", pendientes, limite) : 0;
       if (faltan > 0) return true;
       await db.configuracion.update({ where: { id: "main" }, data: { solicitudMarcas: null, solicitudMarcasEn: null } });
+    }
+
+    // 3b) Pendientes por presentar: todos los días se verifica en MARCanet si ya aparece la presentación
+    if (cfg.solicitudPendientes) {
+      const desde = cfg.solicitudPendientes;
+      const pendientes = (await expedientesPorVerificar(db, await cargarInhabiles(db))).filter((e) => faltaRevisar(e, desde));
+      const faltan = pendientes.length ? await revisarMarcas(db, "PENDIENTES", pendientes, limite) : 0;
+      if (faltan > 0) return true;
+      await db.configuracion.update({ where: { id: "main" }, data: { solicitudPendientes: null, ultimaRevisionPendientes: new Date() } });
     }
 
     // 4) Búsqueda completa: pedida con el botón o en curso
@@ -148,7 +177,7 @@ export async function trabajar(db: PrismaClient, limite = Date.now() + PRESUPUES
     }
     if (cfg.barridoInicio && !cfg.barridoTermino && !cfg.barridoPausa) {
       const inicio = cfg.barridoInicio;
-      const pendientes = (await expedientesDelBarrido(db, new Date(), cfg.barridoTotal)).lista.filter((e) => !e.marcanetSync || e.marcanetSync < inicio);
+      const pendientes = (await expedientesDelBarrido(db, new Date(), cfg.barridoTotal)).lista.filter((e) => faltaRevisar(e, inicio));
       const faltan = pendientes.length ? await revisarMarcas(db, "BARRIDO", pendientes, limite, inicio) : 0;
       if (faltan >= 10) return true;
       const fin = new Date();
@@ -156,6 +185,10 @@ export async function trabajar(db: PrismaClient, limite = Date.now() + PRESUPUES
       const ultimo = await db.syncMarcanet.findFirst({ where: { modo: "BARRIDO", barrido: inicio }, orderBy: { inicio: "desc" } });
       if (ultimo) await db.syncMarcanet.update({ where: { id: ultimo.id }, data: { mensaje: `Búsqueda completa TERMINADA · ${faltan} sin revisar` } });
     }
+
+    // 5) Llenar poco a poco la «Fecha de vigencia» de las registradas que aún no la tienen (unas cuantas al día)
+    const sinVigencia = await marcasSinVigencia(db);
+    if (sinVigencia.length) return (await revisarMarcas(db, "VIGENCIA", sinVigencia, limite)) > 0;
     return false;
   } catch (e) {
     if (e instanceof MarcanetCuotaError) {

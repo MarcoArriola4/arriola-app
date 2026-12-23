@@ -5,6 +5,7 @@ import { ChevronLeft, FileDown } from "lucide-react";
 import { db } from "@/lib/db";
 import { requerirPermisoPagina } from "@/lib/auth";
 import { fmtFecha } from "@/lib/catalogos";
+import { textoAuditada } from "@/lib/estatus";
 import { aplicarCaducidad, categoriaDe, progresoAuditoria, type MarcaAuditada, type ResultadoAuditoria } from "@/lib/marcanet/auditoria";
 import { Imprimir } from "./cliente";
 import { RelojAuditoria } from "@/components/reloj-auditoria";
@@ -23,9 +24,9 @@ const TONO: Record<MarcaAuditada["tono"], string> = {
 
 const TEXTO: Record<MarcaAuditada["tono"], string> = { verde: "text-green-700", azul: "text-sky-700", ambar: "text-amber-700", rojo: "text-red-700", gris: "text-neutral-500" };
 const CATEGORIAS = [
-  { id: "GANADA", titulo: "Ganadas · registradas", borde: "border-green-600" },
+  { id: "GANADA", titulo: "Registradas", borde: "border-green-600" },
   { id: "PROCESO", titulo: "En proceso", borde: "border-sky-600" },
-  { id: "PERDIDA", titulo: "Abandonadas, caducadas, negadas o vencidas", borde: "border-red-600" },
+  { id: "PERDIDA", titulo: "Abandonadas, negadas, caducadas o vencidas", borde: "border-red-600" },
 ];
 
 export default async function Auditoria({ params }: { params: Promise<{ id: string }> }) {
@@ -75,10 +76,10 @@ export default async function Auditoria({ params }: { params: Promise<{ id: stri
           <div className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3 lg:grid-cols-5">
             {[
               { t: "Marcas encontradas", n: r.marcas.length, cls: "" },
-              { t: "Ganadas (registradas)", n: cuentaCat("GANADA"), cls: "text-green-700" },
+              { t: "Registradas", n: cuentaCat("GANADA"), cls: "text-green-700" },
               { t: "En proceso", n: cuentaCat("PROCESO"), cls: "text-sky-700" },
-              { t: "Abandonadas, caducadas, negadas o vencidas", n: cuentaCat("PERDIDA"), cls: "text-red-700" },
-              { t: "No contratadas con nosotros", n: oportunidades(r).length, cls: "text-violet-700" },
+              { t: "Abandonadas, negadas, caducadas o vencidas", n: cuentaCat("PERDIDA"), cls: "text-red-700" },
+              { t: "No contratadas", n: oportunidades(r).length, cls: "text-violet-700" },
             ].map((x) => (
               <div key={x.t} className="rounded-xl border border-black/[0.07] px-3 py-2.5 sm:px-4 sm:py-3">
                 <p className="text-xs text-neutral-500">{x.t}</p>
@@ -129,7 +130,7 @@ export default async function Auditoria({ params }: { params: Promise<{ id: stri
                       <span className="shrink-0 text-xs text-neutral-500">Clase {m.clase ?? "—"}</span>
                     </div>
                     <p className="text-[11px] text-neutral-500">Exp. {m.expediente}{m.registro && ` · Reg. ${m.registro}`}{m.tipoMarca && ` · ${m.tipoMarca}`}</p>
-                    {m.estatus ? <span className={`inline-block rounded-md px-2 py-0.5 text-xs font-medium ${TONO[m.tono]}`}>{m.estatus}</span> : <span className="text-xs text-neutral-400">Consultando…</span>}
+                    {m.estatus ? <span className={`inline-block rounded-md px-2 py-0.5 text-xs font-medium ${TONO[m.tono]}`}>{textoAuditada(m)}</span> : <span className="text-xs text-neutral-400">Consultando…</span>}
                     <p className="text-[11px] text-neutral-600">
                       Presentación {m.fechaPresentacion ? fmtFecha(m.fechaPresentacion) : "—"} · Concesión {m.fechaConcesion ? fmtFecha(m.fechaConcesion) : "—"} · Vigencia {m.vigencia ? fmtFecha(m.vigencia) : "—"}
                     </p>
@@ -137,7 +138,7 @@ export default async function Auditoria({ params }: { params: Promise<{ id: stri
                     {m.contestaciones?.map((c) => <p key={c.texto} className={`text-[11px] ${TEXTO[c.tono]}`}>{c.texto}</p>)}
                     {m.ultimo && <p className="text-[11px] text-neutral-500">Último movimiento: {fmtFecha(m.ultimo.fecha)} · {m.ultimo.texto}</p>}
                     <p className="text-[11px] text-neutral-400">{m.encontradaComo.map((x) => `${x.como === "TITULAR" ? "Titular" : "Apoderado"}: ${x.nombre}`).join(" · ")}</p>
-                    {m.enApp ? <Link href={`/clientes/${m.enApp.clienteId}?marca=${m.enApp.id}`} className="text-[11px] text-marca-oscuro hover:underline">Contratada con nosotros →</Link> : <span className="text-[11px] font-medium text-violet-700">No contratada con nosotros</span>}
+                    {m.enApp ? <Link href={`/clientes/${m.enApp.clienteId}?marca=${m.enApp.id}`} className="text-[11px] text-marca-oscuro hover:underline">Contratada →</Link> : <span className="text-[11px] font-medium text-violet-700">NO CONTRATADA</span>}
                   </li>
                 ))}
               </ul>
@@ -160,7 +161,7 @@ export default async function Auditoria({ params }: { params: Promise<{ id: stri
                         <p className="font-semibold">{m.denominacion}</p>
                         <p className="text-[11px] text-neutral-500">{m.tipoMarca}</p>
                         <p className="text-[11px] text-neutral-400">{m.encontradaComo.map((x) => `${x.como === "TITULAR" ? "Titular" : "Apoderado"}: ${x.nombre}`).join(" · ")}</p>
-                        {m.enApp ? <Link href={`/clientes/${m.enApp.clienteId}?marca=${m.enApp.id}`} className="text-[11px] text-marca-oscuro hover:underline print:hidden">Contratada con nosotros →</Link> : <span className="text-[11px] font-medium text-violet-700">No contratada con nosotros</span>}
+                        {m.enApp ? <Link href={`/clientes/${m.enApp.clienteId}?marca=${m.enApp.id}`} className="text-[11px] text-marca-oscuro hover:underline print:hidden">Contratada →</Link> : <span className="text-[11px] font-medium text-violet-700">NO CONTRATADA</span>}
                       </td>
                       <td className="py-2.5 pr-3 text-xs">
                         <p>Exp. {m.expediente}</p>
@@ -173,7 +174,7 @@ export default async function Auditoria({ params }: { params: Promise<{ id: stri
                         <p>Vigencia: {m.vigencia ? fmtFecha(m.vigencia) : "—"}</p>
                       </td>
                       <td className="py-2.5 pr-3">
-                        {m.estatus ? <span className={`inline-block rounded-md px-2 py-0.5 text-xs font-medium print:[print-color-adjust:exact] ${TONO[m.tono]}`}>{m.estatus}</span> : <span className="text-xs text-neutral-400">Consultando…</span>}
+                        {m.estatus ? <span className={`inline-block rounded-md px-2 py-0.5 text-xs font-medium print:[print-color-adjust:exact] ${TONO[m.tono]}`}>{textoAuditada(m)}</span> : <span className="text-xs text-neutral-400">Consultando…</span>}
                         {m.ultimo && <p className="mt-1 text-[11px] text-neutral-500">Último movimiento: {fmtFecha(m.ultimo.fecha)} · {m.ultimo.texto}</p>}
                       </td>
                       <td className="py-2.5 pr-3 text-[11px]">

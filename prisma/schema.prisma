@@ -10,16 +10,16 @@ datasource db {
 }
 
 model Usuario {
-  id           String   @id @default(cuid())
-  email        String   @unique
-  nombre       String
-  passwordHash String
-  rol          String   @default("OPERATIVO") // ADMIN | OPERATIVO
-  permisos     String   @default("oficios,marcas,cobros,contrataciones") // lo que puede hacer (el admin puede todo)
-  activo       Boolean  @default(true)
+  id               String         @id @default(cuid())
+  email            String         @unique
+  nombre           String
+  passwordHash     String
+  rol              String         @default("OPERATIVO") // ADMIN | OPERATIVO
+  permisos         String         @default("oficios,marcas,cobros,contrataciones") // lo que puede hacer (el admin puede todo)
+  activo           Boolean        @default(true)
   notifVistasHasta DateTime? // última vez que abrió Notificaciones: lo nuevo después de esto cuenta en el numerito
-  creado       DateTime @default(now())
-  recordatorios Recordatorio[]
+  creado           DateTime       @default(now())
+  recordatorios    Recordatorio[]
 }
 
 // Bloc de notas personal con recordatorio (solo lo ve su usuario)
@@ -36,47 +36,53 @@ model Recordatorio {
 }
 
 model Cliente {
-  id           String       @id @default(cuid())
-  nombre       String
-  nombreNorm   String       @unique
-  telefono     String?
-  email        String?
-  rfc          String?
-  notas        String?
+  id               String              @id @default(cuid())
+  nombre           String
+  nombreNorm       String              @unique
+  telefono         String?
+  email            String?
+  rfc              String?
+  notas            String?
   // Qué pasó con lo que debe: VA_A_PAGAR | NO_CONTESTA | YA_NO_QUIERE (los dos últimos salen de la lista principal de Inicio)
   seguimiento      String?
   seguimientoNota  String?
   seguimientoFecha DateTime?
   seguimientoAutor String?
-  expedientes  Expediente[]
-  creado       DateTime     @default(now())
+  expedientes      Expediente[]
+  noContratadas    MarcaNoContratada[]
+  creado           DateTime            @default(now())
 }
 
 model Expediente {
-  id                 String         @id @default(cuid())
+  id                 String          @id @default(cuid())
   clienteId          String
-  cliente            Cliente        @relation(fields: [clienteId], references: [id])
-  tipo               String         @default("MARCA") // MARCA | AVISO | NOMBRE_COMERCIAL | PATENTE | OBRA
+  cliente            Cliente         @relation(fields: [clienteId], references: [id])
+  tipo               String          @default("MARCA") // MARCA | AVISO | NOMBRE_COMERCIAL | PATENTE | OBRA
   denominacion       String
-  titular            String?   // titular o razón social de esta marca (p. ej. "JUAN PÉREZ LÓPEZ / EMPRESA UNO")
-  numeroExpediente   String?        @unique
+  titular            String? // titular o razón social de esta marca (p. ej. "JUAN PÉREZ LÓPEZ / EMPRESA UNO")
+  numeroExpediente   String?         @unique
   numeroRegistro     String?
-  etapa              String         @default("EN_TRAMITE")
-  etapaManual        Boolean        @default(false) // el admin fijó el estatus a mano: reimportar el Excel no lo cambia
-  desistio           DateTime?      // "Ya no quiere continuar": el cliente dejó la marca (ya no es nuestro cliente)
-  juicioNulidad      DateTime?      // se presentó juicio de nulidad contra la negativa (no aparece en MARCanet: se registra a mano)
+  etapa              String          @default("EN_TRAMITE")
+  etapaManual        Boolean         @default(false) // el admin fijó el estatus a mano: reimportar el Excel no lo cambia
+  estatusImpi        String? // lo que dice MARCanet cuando el estatus está fijado a mano y no coincide (se decide en la ficha)
+  estatusImpiEl      DateTime?
+  estatusImpiVisto   String? // diferencia que ya se revisó y se decidió dejar el estatus manual
+  desistio           DateTime? // "Ya no quiere continuar": el cliente dejó la marca (ya no es nuestro cliente)
+  juicioNulidad      DateTime? // se presentó juicio de nulidad contra la negativa (no aparece en MARCanet: se registra a mano)
   fechaPresentacion  DateTime?
   fechaConcesion     DateTime?
+  fechaVigencia      DateTime? // "Fecha de vigencia" tal cual la da MARCanet (nunca se calcula). null = falta, revisar
   // Marca recién concedida (aviso de los últimos 90 días): ¿ya se le notificó el título al cliente? ¿ya se vendió?
   tituloNotificado   DateTime?
   tituloVendido      DateTime?
   tituloNota         String?
   ultimoEstatus      String?
-  marcanetSync       DateTime?  // última consulta a MARCanet
+  marcanetSync       DateTime? // última consulta CORRECTA a MARCanet
+  marcanetIntento    DateTime? // último intento (haya salido bien o mal): ordena la cola sin fingir que se revisó
   // Última actualización en MARCanet (lo más reciente de "Solicitud de registro" y "Recurso de revisión")
   ultimaActImpi      String?
   ultimaActImpiFecha DateTime?
-  ultimaActImpiDe    String?    // IMPI = oficio que nos notificaron · DESPACHO = escrito/recurso que presentamos
+  ultimaActImpiDe    String? // IMPI = oficio que nos notificaron · DESPACHO = escrito/recurso que presentamos
   marcanetError      String?
   impiUsuario        String?
   impiPasswordEnc    String?
@@ -87,9 +93,10 @@ model Expediente {
   oficiosImpi        OficioImpi[]
   notasMarca         NotaMarca[]
   promocionesImpi    PromocionImpi[]
+  revisiones         RevisionMarca[]
   tramitesImpi       TramiteImpi[]
-  creado             DateTime       @default(now())
-  actualizado        DateTime       @updatedAt
+  creado             DateTime        @default(now())
+  actualizado        DateTime        @updatedAt
 
   @@index([etapa])
   @@index([clienteId])
@@ -97,61 +104,69 @@ model Expediente {
 
 // Cada fila de la pestaña "Pagos": un servicio vendido (registro, contestación, DDU, renovación…)
 model Servicio {
-  id               String        @id @default(cuid())
-  expedienteId     String
-  expediente       Expediente    @relation(fields: [expedienteId], references: [id], onDelete: Cascade)
-  tipo             String        @default("REGISTRO") // REGISTRO | CONTESTACION | DDU | RENOVACION | OTRO
-  fechaContratacion DateTime?
-  costo            Float?
-  pagado           Float         @default(0)
-  estadoPago       String        @default("PENDIENTE") // PAGADO | PARCIAL | PENDIENTE
+  id                 String        @id @default(cuid())
+  expedienteId       String
+  expediente         Expediente    @relation(fields: [expedienteId], references: [id], onDelete: Cascade)
+  tipo               String        @default("REGISTRO") // REGISTRO | CONTESTACION | DDU | RENOVACION | OTRO
+  fechaContratacion  DateTime?
+  costo              Float?
+  pagado             Float         @default(0)
+  estadoPago         String        @default("PENDIENTE") // PAGADO | PARCIAL | PENDIENTE
   // Pago en dos partes (Excel: col. I y col. J). Verde = pagada; blanco/rojo = pendiente.
-  parcialidad1        Float?
-  parcialidad1Pagada  Boolean?
-  parcialidad2        Float?
-  parcialidad2Pagada  Boolean?
-  banco            String?
-  origenVenta      String?
-  vendedor         String?       // quién lo vendió (columnas por persona del Excel: Montse, Zaira, Marco, IMPI otros…)
-  columnasVenta    String?       // columnas O–V marcadas en el Excel ("15,20"): para exportarlo idéntico
-  textoPago        String?       // texto original de la col. J ("si", "Faltan", "x3"…)
-  avance           String?
-  respuestaImpi    String?
-  notas            String?
-  filaExcel        Int?
-  estadoTrabajo    String?       // de la columna H del Excel: HECHO (verde) | PENDIENTE (morado) | CLIENTE (azul: lo sube el cliente) | PROBLEMA (rojo)
-  editadoEnApp     Boolean       @default(false) // true = se corrigió en la app; reimportar el Excel no lo sobrescribe
-  notificacionId   String?       @unique
-  notificacion     Notificacion? @relation(fields: [notificacionId], references: [id])
-  creado           DateTime      @default(now())
+  parcialidad1       Float?
+  parcialidad1Pagada Boolean?
+  parcialidad2       Float?
+  parcialidad2Pagada Boolean?
+  banco              String?
+  origenVenta        String?
+  vendedor           String? // quién lo vendió (columnas por persona del Excel: Montse, Zaira, Marco, IMPI otros…)
+  columnasVenta      String? // columnas O–V marcadas en el Excel ("15,20"): para exportarlo idéntico
+  textoPago          String? // texto original de la col. J ("si", "Faltan", "x3"…)
+  avance             String?
+  respuestaImpi      String?
+  notas              String?
+  filaExcel          Int?
+  estadoTrabajo      String? // de la columna H del Excel: HECHO (verde) | PENDIENTE (morado) | CLIENTE (azul: lo sube el cliente) | PROBLEMA (rojo)
+  editadoEnApp       Boolean       @default(false) // true = se corrigió en la app; reimportar el Excel no lo sobrescribe
+  // Control de lo contratado y no presentado (Pendientes por presentar)
+  presentadoEl       DateTime? // "Ya lo presenté" o marcado Trabajado: queda sin confirmar hasta que MARCanet lo muestre
+  presentadoPor      String?
+  confirmadoImpi     DateTime? // MARCanet mostró la presentación de ESTE trámite (mismo oficio o mismo periodo)
+  evidenciaImpi      String? // qué mostró MARCanet (folio y fecha)
+  cierreManual       DateTime? // se cerró a mano (trámites que MARCanet no muestra)
+  cierreMotivo       String?
+  cierrePor          String?
+  notificacionId     String?       @unique
+  notificacion       Notificacion? @relation(fields: [notificacionId], references: [id])
+  creado             DateTime      @default(now())
 
   @@index([fechaContratacion])
 }
 
 // Oficios del IMPI que siguen el flujo: Recibida → Cliente avisado → Pagado/en trabajo → Contestada
 model Notificacion {
-  id                 String     @id @default(cuid())
-  expedienteId       String
-  expediente         Expediente @relation(fields: [expedienteId], references: [id], onDelete: Cascade)
-  tipo               String     // ANTERIORIDAD | REQUERIMIENTO | IMPEDIMENTO | ALEGATOS | NEGATIVA | OTRO
-  fechaNotificacion  DateTime
-  fechaLimite        DateTime
+  id                  String     @id @default(cuid())
+  expedienteId        String
+  expediente          Expediente @relation(fields: [expedienteId], references: [id], onDelete: Cascade)
+  tipo                String // ANTERIORIDAD | REQUERIMIENTO | IMPEDIMENTO | ALEGATOS | NEGATIVA | OTRO
+  fechaNotificacion   DateTime
+  fechaLimite         DateTime
   fechaLimiteRevision DateTime? // negativas: fin de los 15 días hábiles del recurso de revisión
-  limiteManual       Boolean    @default(false) // true = la fecha límite se escribió a mano y no se recalcula
-  editadoEnApp       Boolean    @default(false) // true = se creó o se movió en la app; reimportar el Excel no lo toca
-  numeroOficio       String?    @unique // número del oficio en MARCanet (cuando ya se ligó)
-  pendienteNotificar Boolean    @default(false) // el IMPI ya emitió el oficio pero aún no lo notifica: el plazo no corre
-  fuente             String     @default("EXCEL") // EXCEL | APP | MARCANET
-  estado             String     @default("RECIBIDA") // RECIBIDA | AVISADO | EN_TRABAJO | CONTESTADA | NO_PAGO
-  fechaAvisoCliente  DateTime?
-  montoCotizado      Float?
-  fechaPago          DateTime?
-  fechaContestacion  DateTime?
-  medioDefensa       String?    // negativas: REVISION | NULIDAD
-  notas              String?
-  sinVenta           Boolean    @default(false) // true = se indicó que la venta de contestación de la marca no es de este oficio (no se liga sola)
-  servicio           Servicio?
-  creado             DateTime   @default(now())
+  limiteManual        Boolean    @default(false) // true = la fecha límite se escribió a mano y no se recalcula
+  editadoEnApp        Boolean    @default(false) // true = se creó o se movió en la app; reimportar el Excel no lo toca
+  numeroOficio        String?    @unique // número del oficio en MARCanet (cuando ya se ligó)
+  pendienteNotificar  Boolean    @default(false) // el IMPI ya emitió el oficio pero aún no lo notifica: el plazo no corre
+  fuente              String     @default("EXCEL") // EXCEL | APP | MARCANET
+  estado              String     @default("RECIBIDA") // RECIBIDA | AVISADO | EN_TRABAJO | CONTESTADA | NO_PAGO
+  fechaAvisoCliente   DateTime?
+  montoCotizado       Float?
+  fechaPago           DateTime?
+  fechaContestacion   DateTime?
+  medioDefensa        String? // negativas: REVISION | NULIDAD
+  notas               String?
+  sinVenta            Boolean    @default(false) // true = se indicó que la venta de contestación de la marca no es de este oficio (no se liga sola)
+  servicio            Servicio?
+  creado              DateTime   @default(now())
 
   @@index([estado])
 }
@@ -171,28 +186,31 @@ model Evento {
 }
 
 model Configuracion {
-  id        String @id @default("main")
-  emailAlertas String?
-  diasAlerta   String @default("60,30,15,7,1")
-  diasSeguimientoPago Int @default(5)
+  id                         String    @id @default("main")
+  emailAlertas               String?
+  diasAlerta                 String    @default("60,30,15,7,1")
+  diasSeguimientoPago        Int       @default(5)
   // Búsqueda completa en MARCanet: corre sin parar hasta revisar todas las marcas y luego espera `diasEntreBarridos`
-  barridoInicio      DateTime?
-  barridoTermino     DateTime?
-  diasEntreBarridos  Int       @default(7)
-  ultimaRevisionActivos DateTime?
-  barridoPausa       DateTime? // el admin detuvo la búsqueda completa (se reanuda a mano)
-  barridoTotal       Boolean   @default(false) // true = actualización total (botón de Admin): todas las marcas, sin omitir ninguna
+  barridoInicio              DateTime?
+  barridoTermino             DateTime?
+  diasEntreBarridos          Int       @default(7)
+  ultimaRevisionActivos      DateTime?
+  barridoPausa               DateTime? // el admin detuvo la búsqueda completa (se reanuda a mano)
+  barridoTotal               Boolean   @default(false) // true = actualización total (botón de Admin): todas las marcas, sin omitir ninguna
   ultimaActualizacionActivas DateTime? // cuándo terminó la última actualización de marcas activas (botón normal o automática)
   ultimaActualizacionTotal   DateTime? // cuándo terminó la última actualización total (botón de Admin)
   // Títulos de concesión: cuántos títulos vendidos cuentan como 1 venta (general y por vendedora, JSON {"MONTSE": 5})
-  titulosPorVenta         Int     @default(6)
-  titulosPorVentaVendedor String?
-  solicitudBusqueda  DateTime? // se pidió desde la app correr la búsqueda completa (GitHub la toma en ≤15 min)
-  solicitudActivos   DateTime? // se pidió revisar ya los oficios en curso
-  solicitudMarcas    String?   // ids de marcas a revisar ya (p. ej. desde el reporte de un cliente), separados por coma
-  solicitudMarcasEn  DateTime?
-  trabajadorHasta    DateTime? // la app (Vercel) está procesando en segundo plano hasta esta hora (candado)
-  esperaCuotaHasta   DateTime? // MARCanet pidió esperar: no consultar antes de esta hora
+  titulosPorVenta            Int       @default(6)
+  titulosPorVentaVendedor    String?
+  solicitudBusqueda          DateTime? // se pidió desde la app correr la búsqueda completa (GitHub la toma en ≤15 min)
+  solicitudActivos           DateTime? // se pidió revisar ya los oficios en curso
+  solicitudMarcas            String? // ids de marcas a revisar ya (p. ej. desde el reporte de un cliente), separados por coma
+  solicitudMarcasEn          DateTime?
+  trabajadorHasta            DateTime? // la app (Vercel) está procesando en segundo plano hasta esta hora (candado)
+  esperaCuotaHasta           DateTime? // MARCanet pidió esperar: no consultar antes de esta hora
+  solicitudPendientes        DateTime? // revisar en MARCanet los pendientes por presentar (cada día o con el botón)
+  ultimaRevisionPendientes   DateTime?
+  diasSeguimientoVendedoras  Int       @default(3) // un seguimiento sin fecha se marca atrasado a los N días
 }
 
 // Días inhábiles del IMPI (acuerdos publicados en el DOF y suspensiones extraordinarias)
@@ -205,14 +223,14 @@ model DiaInhabil {
 // ── Datos públicos de MARCanet (IMPI), consultados automáticamente ──
 
 model TramiteImpi {
-  id               String     @id @default(cuid())
-  expedienteId     String
-  expediente       Expediente @relation(fields: [expedienteId], references: [id], onDelete: Cascade)
-  folio            String
-  anio             String
-  descripcion      String
-  fechaInicio      DateTime?
-  fechaConclusion  DateTime?
+  id              String     @id @default(cuid())
+  expedienteId    String
+  expediente      Expediente @relation(fields: [expedienteId], references: [id], onDelete: Cascade)
+  folio           String
+  anio            String
+  descripcion     String
+  fechaInicio     DateTime?
+  fechaConclusion DateTime?
 
   @@unique([expedienteId, folio, anio])
 }
@@ -226,7 +244,7 @@ model OficioImpi {
   tramite            String?
   fechaOficio        DateTime?
   estadoNotificacion String?
-  fechaNotificacion  DateTime?  // null = aún no se notifica
+  fechaNotificacion  DateTime? // null = aún no se notifica
   detectado          DateTime   @default(now())
 
   @@index([expedienteId])
@@ -248,24 +266,24 @@ model PromocionImpi {
 }
 
 model SyncMarcanet {
-  id           String    @id @default(cuid())
-  inicio       DateTime  @default(now())
-  fin          DateTime?
-  modo         String    // NOCTURNO | MANUAL | EXPEDIENTE
-  total        Int       @default(0)
-  consultados  Int       @default(0)
-  errores      Int       @default(0)
-  nuevos       Int       @default(0) // oficios notificados que no se conocían
-  contestados  Int       @default(0) // notificaciones que MARCanet marcó como contestadas
-  mensaje      String?
-  barrido      DateTime? // a qué búsqueda completa pertenece este bloque (fecha en que empezó)
+  id          String    @id @default(cuid())
+  inicio      DateTime  @default(now())
+  fin         DateTime?
+  modo        String // NOCTURNO | MANUAL | EXPEDIENTE
+  total       Int       @default(0)
+  consultados Int       @default(0)
+  errores     Int       @default(0)
+  nuevos      Int       @default(0) // oficios notificados que no se conocían
+  contestados Int       @default(0) // notificaciones que MARCanet marcó como contestadas
+  mensaje     String?
+  barrido     DateTime? // a qué búsqueda completa pertenece este bloque (fecha en que empezó)
 }
 
 // Intentos fallidos de inicio de sesión (para bloquear ataques de fuerza bruta)
 model IntentoLogin {
-  id     String   @id @default(cuid())
-  email  String
-  fecha  DateTime @default(now())
+  id    String   @id @default(cuid())
+  email String
+  fecha DateTime @default(now())
 
   @@index([email, fecha])
 }
@@ -301,12 +319,12 @@ model NotaMarca {
 model Auditoria {
   id        String    @id @default(cuid())
   clienteId String?
-  nombres   String    // JSON: ["NOMBRE 1", "NOMBRE 2"] (cada uno se busca como titular y como apoderado)
+  nombres   String // JSON: ["NOMBRE 1", "NOMBRE 2"] (cada uno se busca como titular y como apoderado)
   estado    String    @default("PENDIENTE") // PENDIENTE | BUSCANDO | DETENIDA | LISTA | ERROR
   avance    String?
   detenida  DateTime? // cuándo se detuvo con la ✕ (se puede reanudar donde se quedó durante 12 h)
   pausaSeg  Int       @default(0) // tiempo que estuvo detenida (no cuenta en lo que tardó)
-  resultado String?   // JSON con búsquedas y marcas
+  resultado String? // JSON con búsquedas y marcas
   autor     String?
   creado    DateTime  @default(now())
   terminado DateTime?
@@ -318,52 +336,56 @@ model Auditoria {
 // ───────────── Panel Vendedoras (llamadas a contactos) ─────────────
 // Acceso aparte (nombre + contraseña) a /vendedoras. El administrador las da de alta y ve el reporte en /llamadas.
 model Vendedora {
-  id           String    @id @default(cuid())
-  nombre       String    @unique
+  id           String           @id @default(cuid())
+  nombre       String           @unique
   passwordHash String
-  activa       Boolean   @default(true)
-  creado       DateTime  @default(now())
+  activa       Boolean          @default(true)
+  creado       DateTime         @default(now())
   leads        Lead[]
   llamadas     Llamada[]
   ventas       VentaVendedora[]
   notas        NotaVendedora[]
+  cargas       CargaContactos[]
   // Cómo aparece en la columna "Vendió" de Contrataciones (p. ej. "Tanya"): para su conteo de ventas y títulos
   nombreVentas String?
 }
 
 // Contacto asignado a una vendedora para llamarle (el gerente asigna ~35 al día, de lunes a viernes)
 model Lead {
-  id            String    @id @default(cuid())
+  id            String           @id @default(cuid())
   vendedoraId   String
-  vendedora     Vendedora @relation(fields: [vendedoraId], references: [id], onDelete: Cascade)
+  vendedora     Vendedora        @relation(fields: [vendedoraId], references: [id], onDelete: Cascade)
   nombre        String
   telefono      String
   email         String?
-  nota          String?   // lo que el gerente le dice del contacto (de dónde viene, qué busca…)
+  nota          String? // lo que el gerente le dice del contacto (de dónde viene, qué busca…)
   // Columnas del Excel del gerente: Cliente, Marca, Expediente, Teléfono, Correo, Estatus (+ Observaciones de la vendedora)
   marca         String?
   expediente    String?
-  estatus       String?   // estatus que trae el Excel
-  observaciones String?   // apartado de la vendedora para cada contacto
-  asignadoEl    DateTime  // día en que se le asignó (para llamarle ese día)
-  orden         Int?      // lugar fijo en su lista del día (el orden del Excel); no cambia al registrar llamadas
+  estatus       String? // estatus que trae el Excel
+  observaciones String? // apartado de la vendedora para cada contacto
+  asignadoEl    DateTime // día en que se le asignó (para llamarle ese día)
+  orden         Int? // lugar fijo en su lista del día (el orden del Excel); no cambia al registrar llamadas
   // Estado actual: PENDIENTE | NO_CONTESTO | CONTESTO | COTIZACION | VOLVER | VENDIDO | NO_INTERESA
-  estado        String    @default("PENDIENTE")
-  cotizacion    Boolean   @default(false) // ya se le envió cotización
-  comentario    String?   // lo último que dijo el lead
+  estado        String           @default("PENDIENTE")
+  cotizacion    Boolean          @default(false) // ya se le envió cotización
+  comentario    String? // lo último que dijo el lead
   volverLlamar  DateTime? // recordatorio: cuándo volver a llamar (null = ninguno pendiente)
   ultimaLlamada DateTime?
-  intentos      Int       @default(0)
-  propio        Boolean   @default(false) // lo agregó la vendedora (no se lo asignó el gerente)
-  canal         String?   // por dónde fue el último contacto: LLAMADA | WHATSAPP
-  contestoPor   String?   // por dónde contestó/respondió (último registro en que contestó): LLAMADA | WHATSAPP
-  creado        DateTime  @default(now())
-  actualizado   DateTime  @updatedAt
+  intentos      Int              @default(0)
+  propio        Boolean          @default(false) // lo agregó la vendedora (no se lo asignó el gerente)
+  cargaId       String? // carga (Excel o pegado) con la que llegó: permite deshacerla completa
+  carga         CargaContactos?  @relation(fields: [cargaId], references: [id], onDelete: SetNull)
+  canal         String? // por dónde fue el último contacto: LLAMADA | WHATSAPP
+  contestoPor   String? // por dónde contestó/respondió (último registro en que contestó): LLAMADA | WHATSAPP
+  creado        DateTime         @default(now())
+  actualizado   DateTime         @updatedAt
   llamadas      Llamada[]
   ventas        VentaVendedora[]
 
   @@index([vendedoraId, asignadoEl])
   @@index([vendedoraId, volverLlamar])
+  @@index([cargaId])
 }
 
 // Cada llamada registrada (historial y reporte diario del gerente)
@@ -375,10 +397,10 @@ model Llamada {
   vendedora    Vendedora @relation(fields: [vendedoraId], references: [id], onDelete: Cascade)
   fecha        DateTime  @default(now())
   contesto     Boolean
-  resultado    String    // mismo catálogo que Lead.estado
+  resultado    String // mismo catálogo que Lead.estado
   comentario   String?
   cotizacion   Boolean   @default(false)
-  interes      String?   // si se envió cotización: INTERESADO | SEGUIMIENTO (solo para dar seguimiento)
+  interes      String? // si se envió cotización: INTERESADO | SEGUIMIENTO (solo para dar seguimiento)
   volverLlamar DateTime?
   canal        String    @default("LLAMADA") // LLAMADA | WHATSAPP (si no contestó la llamada se le escribe por WhatsApp)
   editado      DateTime? // última vez que se corrigió el registro
@@ -412,12 +434,12 @@ model VentaVendedora {
   telefono         String?
   email            String?
   servicio         String    @default("MARCA") // MARCA (registro nuevo) | CONTESTACION | DDU | RENOVACION | TITULO | OTRO
-  denominacion     String?   // marca
+  denominacion     String? // marca
   numeroExpediente String?
   pagado           Float     @default(0)
   debe             Float     @default(0)
-  fechaCobro       DateTime  // cuándo se hizo el cobro
-  banco            String?   // a dónde pagó (cuenta / forma de pago)
+  fechaCobro       DateTime // cuándo se hizo el cobro
+  banco            String? // a dónde pagó (cuenta / forma de pago)
   notas            String?
   creado           DateTime  @default(now())
   actualizado      DateTime  @updatedAt
@@ -425,8 +447,110 @@ model VentaVendedora {
   revisadoPor      String?
   motivoRechazo    String?
   servicioId       String?   @unique // el servicio que se creó en Contrataciones al aprobar
-  clienteId        String?   // cliente de ArriolApp al que quedó ligada
+  clienteId        String? // cliente de ArriolApp al que quedó ligada
 
   @@index([estado, creado])
   @@index([vendedoraId, creado])
+}
+
+// Cada carga de contactos asignada a una vendedora (subir Excel o pegar): se puede deshacer completa
+model CargaContactos {
+  id          String    @id @default(cuid())
+  vendedoraId String
+  vendedora   Vendedora @relation(fields: [vendedoraId], references: [id], onDelete: Cascade)
+  dia         DateTime
+  cuantos     Int
+  origen      String // EXCEL | PEGADO
+  autor       String?
+  creado      DateTime  @default(now())
+  leads       Lead[]
+
+  @@index([creado])
+}
+
+// Qué pasó con cada marca en cada revisión: solo las que cambiaron o fallaron (Centro de actualizaciones)
+model RevisionMarca {
+  id           String     @id @default(cuid())
+  syncId       String?
+  expedienteId String
+  expediente   Expediente @relation(fields: [expedienteId], references: [id], onDelete: Cascade)
+  fecha        DateTime   @default(now())
+  ok           Boolean
+  cambios      String? // qué cambió, en palabras
+  error        String? // por qué falló
+
+  @@index([fecha])
+  @@index([syncId])
+  @@index([expedienteId])
+}
+
+// Marcas del cliente en el IMPI que NO lleva el despacho (salen de la auditoría / Reporte 2). Van aparte de Expediente
+// a propósito: no cuentan en cobros, vencimientos, alertas ni conteos hasta que se contratan.
+model MarcaNoContratada {
+  id                  String                  @id @default(cuid())
+  clave               String                  @unique // "EXP:3412345" (número normalizado) o "SIN:<cliente>|<marca>|<clase>" si no trae número claro
+  clienteId           String
+  cliente             Cliente                 @relation(fields: [clienteId], references: [id])
+  expediente          String? // número de expediente normalizado (solo dígitos)
+  denominacion        String
+  registro            String?
+  clase               String?
+  tipoSolicitud       String?
+  titular             String?
+  encontradaComo      String? // "Titular: JUAN PÉREZ · Apoderado: …"
+  estatus             String // estatus del IMPI explicado (el de la auditoría o el de su última consulta)
+  tono                String                  @default("gris")
+  categoria           String                  @default("PROCESO") // GANADA | PROCESO | PERDIDA
+  detalle             String? // JSON: declaración de uso, renovación y contestaciones
+  ultimo              String?
+  ultimoFecha         DateTime?
+  fechaPresentacion   DateTime?
+  fechaConcesion      DateTime?
+  fechaVigencia       DateTime? // la de MARCanet; nunca calculada
+  consultadaEl        DateTime? // última consulta correcta
+  intentoEl           DateTime?
+  error               String?
+  auditoriaId         String? // la última auditoría que la trajo (sin vínculo: borrar la auditoría no la borra)
+  revisar             String? // por qué necesita revisión manual (sin número claro, posible duplicada…)
+  posibleExpedienteId String? // marca administrada con la que podría coincidir
+  seguimiento         String                  @default("NUEVA") // NUEVA | OFRECIDA | INTERESADO | CONTRATADA | NO_INTERESA
+  seguimientoEl       DateTime?
+  seguimientoPor      String?
+  comentario          String?
+  expedienteId        String? // al contratarla: la marca administrada en la que se convirtió
+  creado              DateTime                @default(now())
+  actualizado         DateTime                @updatedAt
+  historial           HistorialNoContratada[]
+
+  @@index([clienteId])
+  @@index([expediente])
+  @@index([seguimiento])
+}
+
+model HistorialNoContratada {
+  id      String            @id @default(cuid())
+  marcaId String
+  marca   MarcaNoContratada @relation(fields: [marcaId], references: [id], onDelete: Cascade)
+  fecha   DateTime          @default(now())
+  titulo  String
+  detalle String?
+  autor   String?
+
+  @@index([marcaId, fecha])
+}
+
+// Todo lo eliminado: copia completa (con sus mismos ids y vínculos). Nada se purga solo.
+model Papelera {
+  id        String   @id @default(cuid())
+  tipo      String // CLIENTE | MARCA | CONTACTO | OFICIO | COBRO | NOTA | AUDITORIA | …
+  titulo    String
+  detalle   String?
+  contenido String // JSON: { filas: { Modelo: [...] }, vinculos: [...], omitidos: [...] }
+  resumen   String // JSON: { Modelo: cuántos }
+  registros Int
+  autor     String?
+  creado    DateTime @default(now())
+
+  @@index([creado])
+  @@index([tipo])
 }

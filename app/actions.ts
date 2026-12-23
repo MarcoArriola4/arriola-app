@@ -7,9 +7,13 @@ import { requerirAdmin, requerirPermiso, requerirSesion } from "@/lib/auth";
 import { cifrar, descifrar } from "@/lib/crypto";
 import { plazosDeOficio } from "@/lib/plazos";
 import { cargarInhabiles, recalcularPlazos } from "@/lib/inhabiles";
-import { ESTADOS_TRABAJO, ETAPAS, PRECIO_TITULO, SEGUIMIENTOS_DEUDA, TIPOS_SIGNO, claveVendedor, normalizarNombre, TIPOS_OFICIO } from "@/lib/catalogos";
+import { ESTADOS_TRABAJO, ETAPAS, PRECIO_TITULO, SEGUIMIENTOS_DEUDA, TIPOS_SERVICIO, TIPOS_SIGNO, claveVendedor, normalizarNombre, TIPOS_OFICIO } from "@/lib/catalogos";
 import { enviarResumen } from "@/lib/alertas";
-import { sincronizarExpediente, sincronizarMarcanet } from "@/lib/marcanet/sincronizar";
+import { anotarFalla, faltaRevisar, sincronizarExpediente, sincronizarMarcanet, ultimoIntento } from "@/lib/marcanet/sincronizar";
+import { eliminar, moverAPapelera } from "@/lib/papelera";
+import { vincularPorNumero } from "@/lib/no-contratadas";
+import { sello } from "@/lib/sello";
+import { SELECT_ESTATUS, estatusDe, textoAuditada, textoEstatus } from "@/lib/estatus";
 import { expedientesDelBarrido } from "@/lib/marcanet/seleccion";
 import { MarcanetCuotaError } from "@/lib/marcanet/consulta";
 import { estadoBarrido } from "@/lib/marcanet/estado";
@@ -153,8 +157,9 @@ export async function eliminarNotificacion(form: FormData) {
   await requerirPermiso("eliminar");
   const id = str(form, "id")!;
   const n = await db.notificacion.findUniqueOrThrow({ where: { id }, include: { servicio: true } });
-  if (n.servicio) await db.servicio.update({ where: { id: n.servicio.id }, data: { notificacionId: null } });
-  await db.notificacion.delete({ where: { id } });
+  const s = await requerirSesion();
+  const marca = await db.expediente.findUniqueOrThrow({ where: { id: n.expedienteId }, select: { denominacion: true } });
+  await eliminar(db, [{ modelo: "Notificacion", ids: [id] }], { tipo: "OFICIO", titulo: `${TIPOS_OFICIO[n.tipo] ?? n.tipo} · ${marca.denominacion}`, detalle: `Notificado el ${n.fechaNotificacion.toISOString().slice(0, 10)}`, autor: s.nombre });
   await db.evento.create({ data: { autor: (await requerirSesion()).nombre, expedienteId: n.expedienteId, fecha: hoyUTC(), titulo: `Se eliminó la notificación (${TIPOS_OFICIO[n.tipo] ?? n.tipo} del ${n.fechaNotificacion.toISOString().slice(0, 10)})` } });
   refrescar(n.expedienteId);
 }
@@ -202,6 +207,7 @@ export async function crearExpediente(form: FormData) {
     });
   }
   await db.evento.create({ data: { autor: (await requerirSesion()).nombre, expedienteId: e.id, fecha: hoyUTC(), titulo: "Expediente creado en la app" } });
+  await vincularPorNumero(db, e.numeroExpediente, e.id, (await requerirSesion()).nombre);
   refrescar();
   redirect(`/clientes/${clienteId}?marca=${e.id}`);
 }
@@ -233,15 +239,16 @@ export async function actualizarExpediente(form: FormData): Promise<ResultadoEdi
       numeroExpediente: str(form, "numeroExpediente"),
       numeroRegistro: str(form, "numeroRegistro"),
       etapa,
-      ...(etapa !== antes.etapa && { etapaManual: true }),
+      ...(etapa !== antes.etapa && fijarManual(antes)),
       fechaPresentacion: fecha(form, "fechaPresentacion"),
       fechaConcesion: fecha(form, "fechaConcesion"),
       notas: str(form, "notas"),
     },
   });
   if (etapa !== antes.etapa) {
-    await db.evento.create({ data: { autor: (await requerirSesion()).nombre, expedienteId: id, fecha: hoyUTC(), titulo: `Cambio de etapa: ${etapa.replace("_", " ").toLowerCase()}` } });
+    await db.evento.create({ data: { autor: (await requerirSesion()).nombre, expedienteId: id, fecha: new Date(), titulo: `Estatus cambiado: ${ETAPAS[antes.etapa] ?? antes.etapa} → ${ETAPAS[etapa] ?? etapa}`, detalle: str(form, "motivo") ?? "Al editar los datos del expediente" } });
   }
+  if (numero && numero !== antes.numeroExpediente) await vincularPorNumero(db, numero, id, (await requerirSesion()).nombre);
   refrescar(id);
   return { ok: true };
 }
@@ -261,10 +268,8 @@ export async function unirExpedientes(origenId: string, destinoId: string) {
     await tx.servicio.updateMany({ where: { expedienteId: origenId }, data: { expedienteId: destinoId } });
     await tx.notificacion.updateMany({ where: { expedienteId: origenId }, data: { expedienteId: destinoId } });
     await tx.evento.updateMany({ where: { expedienteId: origenId }, data: { expedienteId: destinoId } });
-    // Datos de MARCanet del origen: se descartan (los del destino son los de su número real)
-    await tx.oficioImpi.deleteMany({ where: { expedienteId: origenId } });
-    await tx.promocionImpi.deleteMany({ where: { expedienteId: origenId } });
-    await tx.tramiteImpi.deleteMany({ where: { expedienteId: origenId } });
+    await tx.notaMarca.updateMany({ where: { expedienteId: origenId }, data: { expedienteId: destinoId } });
+    await tx.marcaNoContratada.updateMany({ where: { expedienteId: origenId }, data: { expedienteId: destinoId } });
     await tx.expediente.update({
       where: { id: destinoId },
       data: {
@@ -273,7 +278,8 @@ export async function unirExpedientes(origenId: string, destinoId: string) {
         impiPasswordEnc: destino.impiPasswordEnc ?? origen.impiPasswordEnc,
       },
     });
-    await tx.expediente.delete({ where: { id: origenId } });
+    // El registro duplicado y sus datos de MARCanet van a la papelera (los del destino son los de su número real)
+    await moverAPapelera(tx, [{ modelo: "Expediente", ids: [origenId] }], { tipo: "UNION", titulo: origen.denominacion, detalle: `Se unió a "${destino.denominacion}" (exp. ${destino.numeroExpediente ?? "s/n"}): sus cobros, oficios, notas e historial pasaron a esa marca`, autor: sesion.nombre });
     await tx.evento.create({
       data: { autor: sesion.nombre, expedienteId: destinoId, fecha: hoyUTC(), titulo: `Se unió el registro "${origen.denominacion}" (exp. ${origen.numeroExpediente ?? "s/n"}) a esta marca` },
     });
@@ -359,7 +365,7 @@ export async function guardarConfiguracion(form: FormData) {
   await requerirAdmin();
   await db.configuracion.upsert({
     where: { id: "main" },
-    update: { emailAlertas: str(form, "emailAlertas"), diasAlerta: str(form, "diasAlerta") ?? "60,30,15,7,1", diasSeguimientoPago: num(form, "diasSeguimientoPago") ?? 5 },
+    update: { emailAlertas: str(form, "emailAlertas"), diasAlerta: str(form, "diasAlerta") ?? "60,30,15,7,1", diasSeguimientoPago: num(form, "diasSeguimientoPago") ?? 5, diasSeguimientoVendedoras: Math.max(1, num(form, "diasSeguimientoVendedoras") ?? 3) },
     create: { id: "main", emailAlertas: str(form, "emailAlertas") },
   });
   revalidatePath("/admin");
@@ -414,7 +420,8 @@ export async function eliminarUsuario(form: FormData) {
   const sesion = await requerirAdmin();
   const id = str(form, "id")!;
   if (id === sesion.id) redirect("/admin/usuarios?error=propio");
-  await db.usuario.delete({ where: { id } });
+  const u = await db.usuario.findUniqueOrThrow({ where: { id } });
+  await eliminar(db, [{ modelo: "Usuario", ids: [id] }], { tipo: "USUARIO", titulo: u.nombre, detalle: u.email, autor: sesion.nombre });
   redirect("/admin/usuarios?ok=eliminado");
 }
 
@@ -475,7 +482,8 @@ export type ResultadoBusqueda = {
   denominacion: string | null;
   numeroExpediente: string | null;
   numeroRegistro: string | null;
-  etapa: string | null;
+  estatus: string | null;
+  noContratada?: boolean;
   marcas: number;
 };
 
@@ -494,7 +502,7 @@ export async function buscarGlobal(q: string): Promise<ResultadoBusqueda[]> {
           { numeroRegistro: { contains: t, mode: "insensitive" as const } },
         ],
       },
-      include: { cliente: { include: { _count: { select: { expedientes: true } } } } },
+      select: { ...SELECT_ESTATUS, id: true, clienteId: true, denominacion: true, numeroExpediente: true, cliente: { include: { _count: { select: { expedientes: true } } } } },
       take: 15,
     }),
     db.cliente.findMany({
@@ -517,13 +525,19 @@ export async function buscarGlobal(q: string): Promise<ResultadoBusqueda[]> {
     denominacion: e.denominacion,
     numeroExpediente: e.numeroExpediente,
     numeroRegistro: e.numeroRegistro,
-    etapa: e.etapa,
+    estatus: textoEstatus(estatusDe(e)),
     marcas: e.cliente._count.expedientes,
   }));
   for (const c of clientes) {
     if (res.some((r) => r.clienteId === c.id)) continue;
-    res.push({ clienteId: c.id, cliente: c.nombre, telefono: c.telefono, expedienteId: null, denominacion: null, numeroExpediente: null, numeroRegistro: null, etapa: null, marcas: c._count.expedientes });
+    res.push({ clienteId: c.id, cliente: c.nombre, telefono: c.telefono, expedienteId: null, denominacion: null, numeroExpediente: null, numeroRegistro: null, estatus: null, marcas: c._count.expedientes });
   }
+  // Marcas del IMPI que el cliente no nos ha contratado
+  const nc = await db.marcaNoContratada.findMany({
+    where: { expedienteId: null, OR: [{ denominacion: { contains: t, mode: "insensitive" as const } }, { expediente: { contains: t } }, { registro: { contains: t } }] },
+    include: { cliente: { include: { _count: { select: { expedientes: true } } } } }, take: 5,
+  });
+  for (const m of nc) res.push({ clienteId: m.clienteId, cliente: m.cliente.nombre, telefono: m.cliente.telefono, expedienteId: null, denominacion: m.denominacion, numeroExpediente: m.expediente, numeroRegistro: m.registro, estatus: `NO CONTRATADA · ${textoAuditada(m)}`, noContratada: true, marcas: m.cliente._count.expedientes });
   return res.slice(0, 20);
 }
 
@@ -563,7 +577,8 @@ export async function unirClientes(origenId: string, destinoId: string) {
       await tx.evento.create({ data: { autor: sesion.nombre, expedienteId: m.id, fecha: hoyUTC(), titulo: `Cliente unido: "${o.nombre}" → "${d.nombre}"` } });
     }
     await tx.auditoria.updateMany({ where: { clienteId: origenId }, data: { clienteId: destinoId } });
-    await tx.cliente.delete({ where: { id: origenId } });
+    await tx.marcaNoContratada.updateMany({ where: { clienteId: origenId }, data: { clienteId: destinoId } });
+    await moverAPapelera(tx, [{ modelo: "Cliente", ids: [origenId] }], { tipo: "UNION", titulo: o.nombre, detalle: `Se unió con "${d.nombre}": sus ${marcas.length} marcas y sus auditorías pasaron a ese cliente`, autor: sesion.nombre });
     await tx.cliente.update({
       where: { id: destinoId },
       data: { telefono: juntar(d.telefono, o.telefono), email: d.email ?? o.email, rfc: d.rfc ?? o.rfc, notas: [d.notas, o.notas, `Se unió con "${o.nombre}" (${marcas.length} marcas)`].filter(Boolean).join("\n") },
@@ -575,11 +590,11 @@ export async function unirClientes(origenId: string, destinoId: string) {
 
 /** Elimina un cliente sin marcas (los que tienen marcas se unen a otro o se eliminan sus marcas primero). Solo administradores. */
 export async function eliminarCliente(id: string) {
-  await requerirAdmin();
+  const sesion = await requerirAdmin();
   const n = await db.expediente.count({ where: { clienteId: id } });
   if (n) return { ok: false, mensaje: `Este cliente tiene ${n} marca(s). Únelo con otro cliente o elimina sus marcas primero.` };
-  await db.auditoria.deleteMany({ where: { clienteId: id } });
-  await db.cliente.delete({ where: { id } });
+  const [c, auditorias] = await Promise.all([db.cliente.findUniqueOrThrow({ where: { id } }), db.auditoria.findMany({ where: { clienteId: id }, select: { id: true } })]);
+  await eliminar(db, [{ modelo: "Cliente", ids: [id] }, { modelo: "Auditoria", ids: auditorias.map((a) => a.id) }], { tipo: "CLIENTE", titulo: c.nombre, detalle: c.telefono, autor: sesion.nombre });
   revalidatePath("/", "layout");
   return { ok: true };
 }
@@ -614,8 +629,10 @@ export async function editarServicio(form: FormData) {
 export async function eliminarServicio(form: FormData) {
   await requerirPermiso("eliminar");
   const id = str(form, "id")!;
-  const s = await db.servicio.delete({ where: { id } });
-  await db.evento.create({ data: { autor: (await requerirSesion()).nombre, expedienteId: s.expedienteId, fecha: hoyUTC(), titulo: "Se eliminó un cobro", detalle: s.costo ? `$${s.costo}` : null } });
+  const s = await db.servicio.findUniqueOrThrow({ where: { id }, include: { expediente: { select: { denominacion: true, cliente: { select: { nombre: true } } } } } });
+  const autor = (await requerirSesion()).nombre;
+  await eliminar(db, [{ modelo: "Servicio", ids: [id] }], { tipo: "COBRO", titulo: `${TIPOS_SERVICIO[s.tipo] ?? s.tipo} · ${s.expediente.denominacion}`, detalle: [s.expediente.cliente.nombre, s.costo ? `$${s.costo}` : null].filter(Boolean).join(" · "), autor });
+  await db.evento.create({ data: { autor, expedienteId: s.expedienteId, fecha: hoyUTC(), titulo: "Se eliminó un cobro", detalle: s.costo ? `$${s.costo}` : null } });
   refrescar(s.expedienteId);
 }
 
@@ -684,6 +701,8 @@ export async function altaServicio(form: FormData) {
   await db.evento.create({
     data: { autor: sesion.nombre, expedienteId, fecha: hoyUTC(), titulo: `Alta de servicio: ${TIPOS_SERVICIO_TXT[tipoServicio] ?? tipoServicio}`, detalle: costo ? `Costo $${costo} · pagado $${pagado}` : null },
   });
+  // Si era una marca «no contratada» del Reporte 2, queda ligada y contratada
+  await vincularPorNumero(db, str(form, "numeroExpediente"), expedienteId, sesion.nombre);
   if (tipoServicio === "CONTESTACION") await ventaDeContestacion(alta.id, sesion.nombre);
   if (tipoServicio === "TITULO") await db.expediente.updateMany({ where: { id: expedienteId, tituloVendido: null }, data: { tituloVendido: alta.fechaContratacion ?? hoyUTC() } });
   refrescar(expedienteId);
@@ -798,10 +817,11 @@ export async function agregarDiaInhabil(form: FormData) {
 }
 
 export async function eliminarDiaInhabil(form: FormData) {
-  await requerirAdmin();
+  const sesion = await requerirAdmin();
   const f = fecha(form, "fecha");
   if (!f) return;
-  await db.diaInhabil.delete({ where: { fecha: f } });
+  const dia = await db.diaInhabil.findUniqueOrThrow({ where: { fecha: f } });
+  await eliminar(db, [{ modelo: "DiaInhabil", ids: [f] }], { tipo: "INHABIL", titulo: `${f.toISOString().slice(0, 10)} · ${dia.motivo}`, autor: sesion.nombre });
   const n = await recalcularPlazos();
   revalidatePath("/", "layout");
   redirect(`/admin/inhabiles?ok=${n}`);
@@ -850,20 +870,28 @@ function parcialidadesSegun(s: { parcialidad1: number | null; parcialidad2: numb
   return { parcialidad1Pagada: pagado >= p1, parcialidad2Pagada: pagado >= p1 + s.parcialidad2 };
 }
 
-export async function cambiarEtapa(expedienteId: string, etapa: string) {
+/** Al fijar un estatus a mano se recuerda qué decía la app hasta ese momento (ya lo vio: no se vuelve a avisar por eso mismo). */
+const fijarManual = (antes: { etapa: string; etapaManual: boolean; estatusImpi: string | null; marcanetSync: Date | null }) => {
+  const impi = antes.etapaManual ? antes.estatusImpi : antes.marcanetSync ? antes.etapa : null;
+  return { etapaManual: true, estatusImpi: impi, estatusImpiVisto: impi, ...(!antes.etapaManual && impi && { estatusImpiEl: new Date() }) };
+};
+
+export async function cambiarEtapa(expedienteId: string, etapa: string, motivo?: string | null) {
   const sesion = await requerirPermiso("marcas");
   const antes = await db.expediente.findUniqueOrThrow({ where: { id: expedienteId } });
+  if (!(etapa in ETAPAS)) throw new Error("Estatus inválido");
   if (antes.etapa === etapa) return;
-  await db.expediente.update({ where: { id: expedienteId }, data: { etapa, etapaManual: true } });
+  await db.expediente.update({ where: { id: expedienteId }, data: { etapa, ...fijarManual(antes) } });
   await db.evento.create({
-    data: { autor: sesion.nombre, expedienteId, fecha: hoyUTC(), titulo: `Estatus cambiado: ${ETAPAS[antes.etapa] ?? antes.etapa} → ${ETAPAS[etapa] ?? etapa}` },
+    data: { autor: sesion.nombre, expedienteId, fecha: new Date(), titulo: `Estatus cambiado: ${ETAPAS[antes.etapa] ?? antes.etapa} → ${ETAPAS[etapa] ?? etapa}`, detalle: motivo?.trim() ? `Motivo: ${motivo.trim()}` : "Cambio a mano, sin motivo escrito" },
   });
   refrescar(expedienteId);
 }
 
 export async function cambiarEstadoTrabajo(servicioId: string, estadoTrabajo: string | null) {
   const sesion = await requerirPermiso("contrataciones");
-  const s = await db.servicio.update({ where: { id: servicioId }, data: { estadoTrabajo, editadoEnApp: true } });
+  const previo = await db.servicio.findUniqueOrThrow({ where: { id: servicioId }, select: { estadoTrabajo: true } });
+  const s = await db.servicio.update({ where: { id: servicioId }, data: { estadoTrabajo, ...sello(estadoTrabajo, sesion.nombre, previo), editadoEnApp: true } });
   await db.evento.create({ data: { autor: sesion.nombre, expedienteId: s.expedienteId, fecha: hoyUTC(), titulo: `Trabajo marcado como: ${estadoTrabajo ? ESTADOS_TRABAJO[estadoTrabajo]?.txt ?? estadoTrabajo : "sin estado"}`, detalle: `${TIPOS_SERVICIO_TXT[s.tipo] ?? s.tipo}${s.avance ? ` · ${s.avance}` : ""}` } });
   // El oficio de esa contestación se mueve igual en el tablero, la ficha y Reportes
   await sincronizarDesdeCobro(db, servicioId, sesion.nombre);
@@ -917,9 +945,9 @@ export async function listaParaActualizar(modo: "todas" | "activos" = "todas") {
   if (modo === "activos") {
     const lista = await db.expediente.findMany({
       where: { numeroExpediente: { not: null }, tipo: { in: TIPOS_SIGNO }, notificaciones: { some: { estado: { in: ["RECIBIDA", "AVISADO", "EN_TRABAJO", "PAGAR_SISTEMA"] } } } },
-      orderBy: { marcanetSync: { sort: "asc", nulls: "first" } },
-      select: { id: true, numeroExpediente: true },
+      select: { id: true, numeroExpediente: true, marcanetSync: true, marcanetIntento: true },
     });
+    lista.sort((a, b) => (ultimoIntento(a)?.getTime() ?? 0) - (ultimoIntento(b)?.getTime() ?? 0));
     return { ids: lista.filter((e) => /^\d{5,8}$/.test(e.numeroExpediente ?? "")).map((e) => e.id), continua: false, yaRevisadas: 0 };
   }
   const { lista } = await expedientesDelBarrido(db);
@@ -932,7 +960,7 @@ export async function listaParaActualizar(modo: "todas" | "activos" = "todas") {
     const manual = await db.syncMarcanet.findFirst({ where: { modo: "MANUAL", fin: { gte: new Date(limite) }, mensaje: { startsWith: "Detenida a mano" } }, orderBy: { inicio: "desc" } });
     if (manual) desde = manual.inicio;
   }
-  const pendientes = desde ? lista.filter((e) => !e.marcanetSync || e.marcanetSync < desde!) : lista;
+  const pendientes = desde ? lista.filter((e) => faltaRevisar(e, desde!)) : lista;
   return { ids: pendientes.map((e) => e.id), continua: !!desde, yaRevisadas: lista.length - pendientes.length };
 }
 
@@ -971,7 +999,7 @@ export async function actualizarUnaMarcanet(expedienteId: string): Promise<Resul
   } catch (e) {
     if (e instanceof MarcanetCuotaError) return { ok: false, cuota: true, nuevos: 0, contestados: 0, nuevasDetalle: [] };
     const mensaje = e instanceof Error ? e.message : "Error";
-    await db.expediente.update({ where: { id: expedienteId }, data: { marcanetError: mensaje, marcanetSync: new Date() } });
+    await anotarFalla(db, expedienteId, mensaje);
     return { ok: false, nuevos: 0, contestados: 0, mensaje, nuevasDetalle: [] };
   }
 }
@@ -1040,7 +1068,7 @@ export async function consultarEstadoBarrido() {
 
 /** Elimina una marca registrada por error (p. ej. duplicada). Queda anotada para que el Excel no la vuelva a crear. Solo admin. */
 export async function eliminarExpediente(expedienteId: string) {
-  await requerirPermiso("eliminar");
+  const sesion = await requerirPermiso("eliminar");
   const e = await db.expediente.findUniqueOrThrow({ where: { id: expedienteId }, include: { cliente: true } });
   await db.$transaction(async (tx) => {
     const claves = [`CLI:${e.cliente.nombreNorm}|${normalizarNombre(e.denominacion)}`, ...(e.titular ? [`CLI:${normalizarNombre(e.titular)}|${normalizarNombre(e.denominacion)}`] : [])];
@@ -1048,15 +1076,9 @@ export async function eliminarExpediente(expedienteId: string) {
     for (const clave of claves) {
       await tx.omitido.upsert({ where: { clave }, update: {}, create: { clave, motivo: `Eliminada en la app: ${e.denominacion} (${e.cliente.nombre})` } });
     }
-    await tx.servicio.updateMany({ where: { expedienteId }, data: { notificacionId: null } });
-    await tx.servicio.deleteMany({ where: { expedienteId } });
-    await tx.notificacion.deleteMany({ where: { expedienteId } });
-    await tx.evento.deleteMany({ where: { expedienteId } });
-    await tx.oficioImpi.deleteMany({ where: { expedienteId } });
-    await tx.promocionImpi.deleteMany({ where: { expedienteId } });
-    await tx.tramiteImpi.deleteMany({ where: { expedienteId } });
-    await tx.expediente.delete({ where: { id: expedienteId } });
-  });
+    // (solo se quitan de "omitidos" al restaurar las que se agregaron aquí)
+    await moverAPapelera(tx, [{ modelo: "Expediente", ids: [expedienteId] }], { tipo: "MARCA", titulo: e.denominacion, detalle: `${e.cliente.nombre} · exp. ${e.numeroExpediente ?? "s/n"}`, autor: sesion.nombre, omitidos: claves });
+  }, { timeout: 60_000 });
   revalidatePath("/", "layout");
   return { clienteId: e.clienteId };
 }
@@ -1169,7 +1191,9 @@ export async function posponerRecordatorio(id: string, minutos: number) {
 
 export async function eliminarRecordatorio(id: string) {
   const s = await requerirSesion();
-  await db.recordatorio.deleteMany({ where: { id, usuarioId: s.id } });
+  if (!(await db.recordatorio.count({ where: { id, usuarioId: s.id } }))) return;
+  // En la papelera se ve de quién es, no lo que dice (las notas son personales)
+  await eliminar(db, [{ modelo: "Recordatorio", ids: [id] }], { tipo: "PERSONAL", titulo: `Nota personal de ${s.nombre}`, autor: s.nombre });
   revalidatePath("/", "layout");
 }
 
@@ -1202,8 +1226,9 @@ export async function editarNotaMarca(form: FormData) {
 }
 
 export async function eliminarNotaMarca(id: string) {
-  await requerirPermiso("marcas");
-  const n = await db.notaMarca.delete({ where: { id } });
+  const s = await requerirPermiso("marcas");
+  const n = await db.notaMarca.findUniqueOrThrow({ where: { id }, include: { expediente: { select: { denominacion: true } } } });
+  await eliminar(db, [{ modelo: "NotaMarca", ids: [id] }], { tipo: "NOTA", titulo: `Nota de ${n.expediente.denominacion}`, detalle: n.texto.slice(0, 160), autor: s.nombre });
   refrescar(n.expedienteId);
 }
 
@@ -1352,8 +1377,10 @@ async function reactivar(id: string, autor: string) {
 }
 
 export async function eliminarAuditoria(id: string) {
-  await requerirAdmin();
-  const a = await db.auditoria.delete({ where: { id } });
+  const s = await requerirAdmin();
+  const a = await db.auditoria.findUniqueOrThrow({ where: { id } });
+  // Las marcas no contratadas que salieron de aquí se quedan
+  await eliminar(db, [{ modelo: "Auditoria", ids: [id] }], { tipo: "AUDITORIA", titulo: (JSON.parse(a.nombres) as string[]).join(" · "), detalle: `Del ${a.creado.toLocaleDateString("es-MX")}`, autor: s.nombre });
   revalidatePath(`/clientes/${a.clienteId}/auditoria`);
   return a.clienteId;
 }

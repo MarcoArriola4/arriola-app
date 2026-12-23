@@ -71,13 +71,14 @@ export default async function ReporteRevision({ searchParams }: { searchParams: 
             <TablaMarcas titulo="Marcas abandonadas" lista={nov.abandonadas} vacio="Ningún abandono nuevo." />
             <TablaMarcas titulo="Oficios nuevos" lista={nov.oficios} vacio="Ningún oficio nuevo." />
             <TablaMarcas titulo="Contestaciones registradas ante el IMPI" lista={nov.contestadas} vacio="Ninguna contestación nueva." />
+            <TablaMarcas titulo="Otros cambios guardados, con el estatus de hoy" lista={nov.cambios} vacio="Sin otros cambios anotados en esta revisión." />
             <TablaMarcas titulo="Marcas concedidas hace -90 días (avisar al cliente y vender el título)" lista={d.concedidas90} vacio="Ninguna marca concedida en los últimos 90 días." fechaTitulo="Concedida" />
           </Seccion>
 
           {/* 3. No revisadas */}
           <Seccion n={3} titulo="Marcas que no se revisaron y por qué" ayuda="Para no gastar consultas: las registradas solo se revisan en sus periodos (declaración de uso: desde 1 semana antes del 3er aniversario y hasta 3 meses después; renovación: desde 6 meses antes de su vigencia y hasta 6 meses después). Las abandonadas o negadas ya no se revisan.">
             <h3 className="mb-2 text-sm font-semibold">Registradas · próxima revisión programada ({d.noRevisadas.registradas.length})</h3>
-            <div className="mb-6 max-h-[420px] overflow-y-auto rounded-lg border border-black/[0.07] print:max-h-none print:overflow-visible">
+            <div className="mb-6 max-h-[420px] overflow-auto rounded-lg border border-black/[0.07] print:max-h-none print:overflow-visible">
               <table className="w-full text-xs">
                 <thead className="sticky top-0 bg-neutral-50 text-left text-neutral-500"><tr><th className="px-3 py-2">Marca</th><th className="px-3 py-2">Cliente</th><th className="px-3 py-2">Expediente</th><th className="px-3 py-2">Se vuelve a revisar</th><th className="px-3 py-2">Por</th></tr></thead>
                 <tbody className="divide-y divide-black/5">
@@ -94,7 +95,7 @@ export default async function ReporteRevision({ searchParams }: { searchParams: 
               </table>
             </div>
             <h3 className="mb-2 text-sm font-semibold">Abandonadas, caducadas, negadas o que ya no continúan ({d.noRevisadas.perdidas.length})</h3>
-            <div className="max-h-[320px] overflow-y-auto rounded-lg border border-black/[0.07] print:max-h-none print:overflow-visible">
+            <div className="max-h-[320px] overflow-auto rounded-lg border border-black/[0.07] print:max-h-none print:overflow-visible">
               <table className="w-full text-xs">
                 <thead className="sticky top-0 bg-neutral-50 text-left text-neutral-500"><tr><th className="px-3 py-2">Marca</th><th className="px-3 py-2">Cliente</th><th className="px-3 py-2">Expediente</th><th className="px-3 py-2">Motivo</th></tr></thead>
                 <tbody className="divide-y divide-black/5">
@@ -170,7 +171,7 @@ function TablaMarcas({ titulo, lista, vacio, fechaTitulo = "Fecha" }: { titulo?:
       {lista.length === 0 ? (
         <p className="text-xs text-neutral-400">{vacio}</p>
       ) : (
-        <table className="w-full text-xs">
+        <div className="overflow-x-auto"><table className="w-full text-xs">
           <thead className="bg-neutral-50 text-left text-neutral-500"><tr><th className="px-3 py-1.5">Marca</th><th className="px-3 py-1.5">Cliente</th><th className="px-3 py-1.5">Expediente</th><th className="px-3 py-1.5">{fechaTitulo}</th><th className="px-3 py-1.5">Detalle</th></tr></thead>
           <tbody className="divide-y divide-black/5">
             {lista.map((m, i) => (
@@ -183,7 +184,7 @@ function TablaMarcas({ titulo, lista, vacio, fechaTitulo = "Fecha" }: { titulo?:
               </tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
       )}
     </div>
   );

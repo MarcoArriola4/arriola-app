@@ -59,6 +59,11 @@ export function fechaDeNotificacion(estado: string): Date | null {
 
 const limpiar = (s: string) => s.replace(/\s+/g, " ").trim();
 
+/** La respuesta llegó cortada o con otro formato: cuenta como fallida y no reemplaza nada de lo guardado. */
+const exigirTabla = (raiz: HTMLElement, tbodyId: string, que: string) => {
+  if (!raiz.querySelectorAll("tbody").some((t) => t.id === tbodyId)) throw new MarcanetError(`MARCanet respondió incompleto (faltó la tabla de ${que})`);
+};
+
 export function filas(raiz: HTMLElement, tbodyId: string): string[][] {
   const tbody = raiz.querySelectorAll("tbody").find((t) => t.id === tbodyId);
   if (!tbody) return [];
@@ -221,6 +226,8 @@ export async function consultarMarcanet(numeroExpediente: string, pista?: PistaE
   if (!numero) throw new MarcanetError("MARCanet no devolvió la ficha del expediente");
   if (numero !== numeroExpediente) throw new MarcanetError(`MARCanet devolvió otro expediente (${numero})`);
   const vsDetalle = viewState(detalleHtml);
+  exigirTabla(detalle, "frmDetalleExp:dtTblTramitesId_data", "trámites");
+  if (!vsDetalle || !/(<\/html>|&lt;\/html&gt;(-->)?)\s*$/i.test(detalleHtml)) throw new MarcanetError("MARCanet respondió incompleto (la ficha llegó cortada)");
 
   const filasTramites = filas(detalle, "frmDetalleExp:dtTblTramitesId_data");
   const tramites: TramiteMarcanet[] = filasTramites
@@ -248,6 +255,8 @@ export async function consultarMarcanet(numeroExpediente: string, pista?: PistaE
     );
     const html = parse(xml.replace(/<!\[CDATA\[|\]\]>/g, ""));
     const tramite = filasTramites[Number(indice)]?.[3] ?? "";
+    // (MARCanet omite la tabla de oficios o la de promociones cuando no hay ninguno: que falte una no es error)
+    if (!/<\/partial-response>\s*$/.test(xml) || !html.querySelectorAll("form").some((f) => f.id === "frmDlgDicProm")) throw new MarcanetError("MARCanet respondió incompleto (la lista de oficios llegó cortada)");
     for (const c of filas(html, "frmDlgDicProm:idTramitesSeltbl1_data")) {
       if (c.length < 4 || !/^\d{6,}$/.test(c[1])) continue;
       oficios.push({ descripcion: c[0], numero: c[1], fechaOficio: fechaMx(c[2]), estadoNotificacion: c[3], fechaNotificacion: fechaDeNotificacion(c[3]), tramite });
@@ -257,6 +266,9 @@ export async function consultarMarcanet(numeroExpediente: string, pista?: PistaE
       promociones.push({ folio: c[0], anio: c[1], fechaPresentacion: fechaMx(c[2]), oficioRelacionado: /^\d{6,}$/.test(c[3]) ? c[3] : null, descripcion: c[4], tramite });
     }
   }
+
+  // Toda ficha trae su solicitud con su lupa: si hay trámites que abrir y ninguna lupa llegó, la respuesta vino incompleta
+  if (filasTramites.some((c) => /SOLICITUD DE REGISTRO|RECURSO DE REVISI/i.test(c[3] ?? "")) && !botones.length) throw new MarcanetError("MARCanet respondió incompleto (no llegaron los oficios)");
 
   return {
     numeroExpediente,

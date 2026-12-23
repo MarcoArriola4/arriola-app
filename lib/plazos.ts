@@ -95,11 +95,6 @@ export function fechaLimiteDDU(concesion: Date, inhabiles: Inhabiles) {
   return siguienteHabil(sumarMeses(concesion, 39), inhabiles);
 }
 
-/** Renovación: vigencia de 10 años desde la concesión. */
-export function fechaRenovacion(concesion: Date) {
-  return sumarMeses(concesion, 120);
-}
-
 export function diasRestantes(fecha: Date, hoy = new Date()) {
   // Las fechas se guardan a medianoche UTC; "hoy" se toma en hora local.
   const a = Date.UTC(hoy.getFullYear(), hoy.getMonth(), hoy.getDate());

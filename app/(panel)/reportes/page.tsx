@@ -4,38 +4,44 @@ import { ACTIVAS } from "@/lib/consultas";
 import { TIPOS_OFICIO, fmtFecha, mxn } from "@/lib/catalogos";
 import { estaVencida, siguientePlazo } from "@/lib/plazos";
 import { Encabezado, PlazoOficio, Vacio } from "@/components/ui";
+import { Pestanas } from "@/components/filtros";
 import { ControlOficio } from "@/components/control-oficio";
 import { dondeAparece } from "@/lib/estado-oficio";
 import { estadoBarrido } from "@/lib/marcanet/estado";
+import { requerirSesion } from "@/lib/auth";
+import { fallasDesde, sinRepetir } from "@/lib/fallas-revision";
 
 export const metadata = { title: "Reportes" };
 
-const MODO: Record<string, string> = { BARRIDO: "Búsqueda completa (cada 7 días)", NOCTURNO: "Revisión automática", MANUAL: "Botón «Actualizar todas»", ACTIVOS: "Revisión de contestaciones vendidas sin presentar" };
+const MODO: Record<string, string> = { BARRIDO: "Búsqueda completa (cada 7 días)", NOCTURNO: "Revisión automática", MANUAL: "Botón «Actualizar todas»", ACTIVOS: "Revisión de contestaciones vendidas sin presentar", PENDIENTES: "Revisión diaria de pendientes por presentar", MARCAS: "Marcas pedidas a mano", VIGENCIA: "Llenado gradual de la vigencia" };
 const COSTO_CONTESTACION = 3200;
 
 export default async function Reportes({ searchParams }: { searchParams: Promise<{ vista?: string }> }) {
-  const { vista } = await searchParams;
+  const [{ vista }, sesion] = await Promise.all([searchParams, requerirSesion()]);
   const anteriores = vista === "anteriores";
-  const tab = (activo: boolean) => `rounded-md px-3 py-1.5 text-sm font-medium ${activo ? "bg-white shadow-sm" : "text-neutral-500 hover:text-black"}`;
+  const reportes = [
+    { href: "/clientes", titulo: "Contratadas", nota: "Reporte rápido: las marcas que un cliente tiene con nosotros. Elige al cliente y abre «Reporte rápido».", formato: "Pantalla, Word y PDF" },
+    ...(sesion.permisos.has("reporte2") ? [{ href: "/auditorias", titulo: "Completo", nota: "Reporte 2: todo lo que el cliente tiene en el IMPI, marcado Contratada o No contratada.", formato: "Pantalla, Word y PDF" }] : []),
+    { href: "/reportes/revision", titulo: "Revisión", nota: "Qué cambió, qué falló y qué falta de cada consulta a MARCanet.", formato: "Pantalla, Word y PDF" },
+    ...(sesion.rol === "ADMIN" ? [{ href: "/reportes/general", titulo: "General", nota: "Todas las marcas del despacho: registradas, negativas y abandonadas, con sus motivos.", formato: "Pantalla, Word y PDF" }] : []),
+    ...(sesion.permisos.has("exportar") ? [{ href: "/exportar", titulo: "Excel", nota: "Tu base completa, con las mismas columnas, posiciones y colores de siempre.", formato: "Excel" }] : []),
+  ];
   return (
     <>
-      <Encabezado
-        titulo="Reportes"
-        subtitulo={anteriores ? "Oficios de meses anteriores que todavía están en plazo: aún se pueden trabajar y cobrar." : "Notificaciones nuevas que trajo cada búsqueda en MARCanet."}
-      >
-        <div className="inline-flex rounded-lg bg-neutral-200/70 p-1">
-          <Link href="/reportes" className={tab(!anteriores)}>Nuevas por búsqueda</Link>
-          <Link href="/reportes?vista=anteriores" className={tab(anteriores)}>Oficios anteriores por contestar</Link>
-          <Link href="/reportes/revision" className={tab(false)}>Reporte de revisión (Word / PDF)</Link>
-        </div>
-      </Encabezado>
-      {anteriores ? <OficiosAnteriores /> : <NuevasPorBusqueda />}
+      <Encabezado titulo="Reportes" subtitulo="Todos usan el mismo estatus que ves en la app, con la fecha de su última consulta." />
+      <ul className="card mb-8 divide-y divide-black/5">
+        {reportes.map((x) => (
+          <li key={x.titulo}><Link href={x.href} className="grid gap-x-6 gap-y-0.5 px-4 py-3.5 text-sm transition hover:bg-neutral-50 sm:grid-cols-[8rem_minmax(0,1fr)_auto] sm:items-baseline"><span className="font-semibold">{x.titulo}</span><span className="text-neutral-600">{x.nota}</span><span className="text-xs text-neutral-500">{x.formato}</span></Link></li>
+        ))}
+      </ul>
+      <Pestanas activa={anteriores ? "anteriores" : "nuevas"} opciones={[{ id: "nuevas", txt: "Oficios nuevos por búsqueda", href: "/reportes" }, { id: "anteriores", txt: "Oficios anteriores por contestar", href: "/reportes?vista=anteriores" }]} />
+      <div className="mt-4">{anteriores ? <OficiosAnteriores /> : <NuevasPorBusqueda />}</div>
     </>
   );
 }
 
 async function NuevasPorBusqueda() {
-  const corridas = await db.syncMarcanet.findMany({ where: { modo: { in: ["BARRIDO", "NOCTURNO", "MANUAL", "ACTIVOS"] } }, orderBy: { inicio: "desc" }, take: 200 });
+  const corridas = await db.syncMarcanet.findMany({ where: { modo: { in: ["BARRIDO", "NOCTURNO", "MANUAL", "ACTIVOS", "PENDIENTES", "MARCAS", "VIGENCIA"] } }, orderBy: { inicio: "desc" }, take: 200 });
 
   // Los bloques de una misma búsqueda completa se agrupan en una sola
   type Grupo = {
@@ -78,10 +84,7 @@ async function NuevasPorBusqueda() {
   // Notificaciones creadas por MARCanet durante cada búsqueda
   const desde = lista[lista.length - 1].inicio;
   // Marcas cuya última consulta terminó en error (para decir cuáles fallaron en cada búsqueda)
-  const errores = await db.expediente.findMany({
-    where: { marcanetError: { not: null }, marcanetSync: { gte: desde } },
-    select: { id: true, clienteId: true, denominacion: true, numeroExpediente: true, marcanetError: true, marcanetSync: true },
-  });
+  const errores = await fallasDesde(db, desde);
   const notifs = await db.notificacion.findMany({
     where: { fuente: "MARCANET", creado: { gte: desde } },
     include: { expediente: { select: { id: true, denominacion: true, numeroExpediente: true, clienteId: true, cliente: { select: { nombre: true } } } } },
@@ -115,7 +118,7 @@ async function NuevasPorBusqueda() {
               : g.revisadas >= g.total
                 ? { ok: true, txt: `Completa ✓ · ${g.revisadas} de ${g.total}` }
                 : { ok: false, txt: `${g.detenida ? "Detenida" : "Incompleta"} · faltaron ${g.total - g.revisadas} de ${g.total}` };
-        const conError = errores.filter((e) => e.marcanetSync! >= g.inicio && (!g.fin || e.marcanetSync! <= new Date(g.fin.getTime() + 60000)));
+        const conError = sinRepetir(errores.filter((e) => e.fecha >= g.inicio && (!g.fin || e.fecha <= new Date(g.fin.getTime() + 60000))));
         return (
           <section key={g.clave} className="card overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/5 px-4 py-3">
@@ -162,7 +165,7 @@ async function NuevasPorBusqueda() {
                 <summary className="cursor-pointer text-red-700">Marcas que no se pudieron consultar ({conError.length}) · se reintentan en la siguiente revisión</summary>
                 <ul className="mt-2 space-y-1">
                   {conError.slice(0, 50).map((e) => (
-                    <li key={e.id}><Link href={`/clientes/${e.clienteId}?marca=${e.id}`} className="font-medium hover:underline">{e.denominacion}</Link> <span className="text-neutral-400">· Exp. {e.numeroExpediente} · {e.marcanetError}</span></li>
+                    <li key={e.id}><Link href={`/clientes/${e.clienteId}?marca=${e.id}`} className="font-medium hover:underline">{e.denominacion}</Link> <span className="text-neutral-400">· Exp. {e.numeroExpediente} · {e.error}</span></li>
                   ))}
                 </ul>
               </details>

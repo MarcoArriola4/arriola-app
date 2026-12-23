@@ -1,6 +1,7 @@
 // Importa la pestaña "Patente - Modelos de Utilidad" del Excel (patentes, modelos y diseños industriales).
 // Uso: npx tsx --env-file=.env.production.local scripts/importar-patentes.ts "../Pagos 2026 Actual.xlsx"
 import ExcelJS from "exceljs";
+import { eliminar } from "../lib/papelera";
 import { db } from "../lib/db";
 import { normalizarNombre, tipoPorExpediente } from "../lib/catalogos";
 
@@ -109,7 +110,8 @@ async function main() {
       const p2ok = !!p2 && !!f2;
       const costo = (p1 ?? 0) + (p2 ?? 0);
       const pagado = (p1ok ? p1! : 0) + (p2ok ? p2! : 0);
-      await db.servicio.deleteMany({ where: { expedienteId: exp.id, filaExcel: -r, editadoEnApp: false } });
+      const anteriores = await db.servicio.findMany({ where: { expedienteId: exp.id, filaExcel: -r, editadoEnApp: false }, select: { id: true } });
+      if (anteriores.length) await eliminar(db, [{ modelo: "Servicio", ids: anteriores.map((x) => x.id) }], { tipo: "IMPORTACION", titulo: `Cobro reemplazado: ${denominacion}`, autor: "Importar patentes" });
       const yaEditado = await db.servicio.count({ where: { expedienteId: exp.id, filaExcel: -r, editadoEnApp: true } });
       if (!yaEditado) {
         await db.servicio.create({

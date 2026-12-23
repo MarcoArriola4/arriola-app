@@ -7,8 +7,10 @@
 import { db } from "../lib/db";
 import { DIA } from "../lib/plazos";
 import { TIPOS_SIGNO } from "../lib/catalogos";
-import { sincronizarMarcanet } from "../lib/marcanet/sincronizar";
+import { faltaRevisar, sincronizarMarcanet } from "../lib/marcanet/sincronizar";
 import { expedientesDelBarrido, marcasRevisionSemanal } from "../lib/marcanet/seleccion";
+import { expedientesPorVerificar } from "../lib/pendientes";
+import { cargarInhabiles } from "../lib/inhabiles";
 import { procesarAuditoria } from "../lib/marcanet/auditoria";
 
 const horas = Number(process.argv.find((a) => a.startsWith("--horas="))?.split("=")[1] ?? 5);
@@ -17,7 +19,7 @@ const log = (m: string) => console.log(`[${new Date().toLocaleString("es-MX", { 
 const CADA_REVISION_SEMANAL_MS = 7 * DIA - 6 * 3600 * 1000;
 
 async function main() {
-  let cfg = await db.configuracion.upsert({ where: { id: "main" }, update: {}, create: { id: "main" } });
+  const cfg = await db.configuracion.upsert({ where: { id: "main" }, update: {}, create: { id: "main" } });
   const ahora = new Date();
 
   // La app (Vercel) ya está trabajando en segundo plano: GitHub no se encima (es solo respaldo).
@@ -80,6 +82,16 @@ async function cicloConCandado(cfgInicial: Awaited<ReturnType<typeof db.configur
     cfg = await db.configuracion.findUniqueOrThrow({ where: { id: "main" } });
   }
 
+  // 1c) Pendientes por presentar: verificación diaria (la pide el cron de la mañana o el botón «Revisar ahora»)
+  if (cfg.solicitudPendientes) {
+    const desde = cfg.solicitudPendientes;
+    const marcas = (await expedientesPorVerificar(db, await cargarInhabiles(db))).filter((e) => faltaRevisar(e, desde));
+    log(`Pendientes por presentar: ${marcas.length} marcas por verificar`);
+    const r = await sincronizarMarcanet({ modo: "PENDIENTES", expedientes: marcas, horasMax: Math.min(horas, 2) });
+    cfg = await db.configuracion.update({ where: { id: "main" }, data: { solicitudPendientes: null, ultimaRevisionPendientes: new Date() } });
+    log(`Listo: ${r.consultados} revisadas, ${r.contestados} contestados, ${r.errores} errores.`);
+  }
+
   // 2) Búsqueda completa pedida desde la app (botón "Actualizar todas")
   if (cfg.solicitudBusqueda) {
     const enCurso = cfg.barridoInicio && !cfg.barridoTermino;
@@ -110,7 +122,7 @@ async function cicloConCandado(cfgInicial: Awaited<ReturnType<typeof db.configur
     // Todas las marcas (prioridad: oficios en curso, activas, resto) que aún no se revisan en esta búsqueda
     // (registradas sin novedades y abandonadas hace más de un mes no entran: ver lib/marcanet/seleccion.ts)
     const { lista, omitidas } = await expedientesDelBarrido(db, new Date(), cfg.barridoTotal);
-    const pendientes = lista.filter((e) => !e.marcanetSync || e.marcanetSync < inicio);
+    const pendientes = lista.filter((e) => faltaRevisar(e, inicio));
     log(`Se omiten ${omitidas.registradas} registradas sin novedades y ${omitidas.abandonadas} abandonadas hace más de un mes`);
     log(`Búsqueda completa: faltan ${pendientes.length} marcas`);
     if (pendientes.length) {
@@ -121,7 +133,7 @@ async function cicloConCandado(cfgInicial: Awaited<ReturnType<typeof db.configur
       where: { numeroExpediente: { not: null }, tipo: { in: TIPOS_SIGNO }, OR: [{ marcanetSync: null }, { marcanetSync: { lt: inicio } }] },
     });
     // Los números que no son del IMPI (s/n, MX/…) no cuentan; con menos de 10 pendientes (errores sueltos) se da por terminada
-    const realesQuedan = (await expedientesDelBarrido(db, new Date(), cfg.barridoTotal)).lista.filter((e) => !e.marcanetSync || e.marcanetSync < inicio).length;
+    const realesQuedan = (await expedientesDelBarrido(db, new Date(), cfg.barridoTotal)).lista.filter((e) => faltaRevisar(e, inicio)).length;
     if (realesQuedan < 10) {
       const fin = new Date();
       await db.configuracion.update({ where: { id: "main" }, data: { barridoTermino: fin, barridoTotal: false, ...(cfg.barridoTotal ? { ultimaActualizacionTotal: fin } : { ultimaActualizacionActivas: fin }) } });

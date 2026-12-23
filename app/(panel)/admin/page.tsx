@@ -8,6 +8,7 @@ import { ActualizarTodas } from "@/components/actualizar-todas";
 import { BotonReporteGeneral } from "@/components/boton-reporte-general";
 import { estadoBarrido } from "@/lib/marcanet/estado";
 import { marcasRevisionSemanal } from "@/lib/marcanet/seleccion";
+import { nombreModo } from "@/lib/reporte-revision";
 import { Encabezado } from "@/components/ui";
 
 export const metadata = { title: "Admin" };
@@ -30,6 +31,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<Re
     construirResumen(),
     Promise.all([db.cliente.count(), db.expediente.count(), db.servicio.count()]),
   ]);
+  const enPapelera = await db.papelera.count({ where: { tipo: { not: "IMPORTACION" } } });
   const msg: [string, boolean] | null =
     sp.ok === "usuario" ? ["Usuario creado.", true]
     : sp.error === "corta" ? ["La contraseña debe tener al menos 8 caracteres.", false]
@@ -69,7 +71,13 @@ export default async function Admin({ searchParams }: { searchParams: Promise<Re
         </Link>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <nav aria-label="Herramientas" className="card mb-6 divide-y divide-black/5 text-sm">
+        {([["/actualizaciones", "Centro de actualizaciones", "Qué cambió, qué falló y qué falta por consultar en MARCanet"], ["/admin/papelera", `Papelera (${enPapelera.toLocaleString("es-MX")})`, "Todo lo eliminado se puede restaurar; nada se borra solo"], ["/admin/no-contratadas", "Traer marcas no contratadas", "Vista previa de lo que hay en las auditorías guardadas, antes de aplicarlo"]] as const).map(([href, t, d]) => (
+          <Link key={href} href={href} className="flex flex-wrap items-baseline gap-x-4 px-4 py-3 hover:bg-neutral-50"><span className="basis-56 font-semibold">{t}</span><span className="text-neutral-600">{d}</span></Link>
+        ))}
+      </nav>
+
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <section className="card p-5">
           <h2 className="mb-1 text-sm font-semibold">Alertas por correo</h2>
           <p className="mb-4 text-xs text-neutral-500">Cada mañana a las 7:00 llega un resumen con lo urgente y los recordatorios.</p>
@@ -77,6 +85,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<Re
             <label className="block"><span className="label">Enviar a</span><input name="emailAlertas" type="email" defaultValue={cfg?.emailAlertas ?? ""} placeholder="tu@correo.com" className="input" /></label>
             <label className="block"><span className="label">Avisar cuando falten (días, separados por coma)</span><input name="diasAlerta" defaultValue={cfg?.diasAlerta ?? "60,30,15,7,1"} className="input" /></label>
             <label className="block"><span className="label">Dar seguimiento si el cliente no paga después de (días)</span><input name="diasSeguimientoPago" type="number" min={1} defaultValue={cfg?.diasSeguimientoPago ?? 5} className="input w-28" /></label>
+            <label className="block"><span className="label">Vendedoras: marcar atrasado un seguimiento sin fecha después de (días)</span><input name="diasSeguimientoVendedoras" type="number" min={1} defaultValue={cfg?.diasSeguimientoVendedoras ?? 3} className="input w-28" /></label>
             <button className="btn-primario">Guardar</button>
           </form>
           <form action={enviarAlertasAhora} className="mt-3 border-t border-black/5 pt-3">
@@ -128,7 +137,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<Re
                   {syncs.map((s) => (
                     <tr key={s.id}>
                       <td className="td whitespace-nowrap">{s.inicio.toLocaleString("es-MX", { dateStyle: "short", timeStyle: "short" })}{!s.fin && (Date.now() - s.inicio.getTime() < 6 * 3600 * 1000 ? <span className="ml-1 text-xs text-amber-600">en curso…</span> : <span className="ml-1 text-xs text-red-600">interrumpida</span>)}</td>
-                      <td className="td text-xs">{s.modo === "NOCTURNO" ? "Automática" : s.modo === "MANUAL" ? "Manual (todas)" : s.modo === "ACTIVOS" ? "Contestaciones vendidas" : s.modo === "MARCAS" ? "Marcas pedidas" : s.modo === "BARRIDO" ? "Búsqueda completa" : "Un expediente"}</td>
+                      <td className="td text-xs">{nombreModo(s.modo)}</td>
                       <td className="td text-right">{s.consultados}/{s.total}</td>
                       <td className="td text-right font-medium">{s.nuevos}</td>
                       <td className="td text-right">{s.contestados}</td>

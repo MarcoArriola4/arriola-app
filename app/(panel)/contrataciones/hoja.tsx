@@ -287,7 +287,7 @@ export function HojaContrataciones({
       <div className="card mt-3 overflow-hidden">
         <div className="max-h-[72vh] overflow-auto">
           <table className="w-full min-w-[1250px] border-separate border-spacing-0 text-sm">
-            <thead className="sticky top-0 z-10 bg-carbon text-left text-xs text-white/80">
+            <thead className="sticky top-0 z-10 bg-carbon! text-left text-xs text-white/80">
               <tr>
                 {["#", "Fecha", "Cliente", "Marca / expediente", "Servicio", "Vendió", "Costo", "Pago", "Trabajo y estatus", "¿Qué hacer?"].map((h, i) => (
                   <th key={h} className={`whitespace-nowrap px-3 py-2.5 font-medium ${i === 2 ? "sticky left-0 z-20 bg-carbon" : ""}`}>{h}</th>

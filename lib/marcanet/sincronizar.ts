@@ -1,10 +1,11 @@
 // Sincroniza los expedientes con MARCanet: guarda oficios, promociones y trámites, y actualiza el tablero de notificaciones.
 import { cobroDeOficio, pasoPorVenta, textoPlazo } from "../estado-oficio";
-import type { Expediente, PrismaClient } from "@prisma/client";
+import type { Expediente, Prisma, PrismaClient } from "@prisma/client";
 import { db as dbDefault } from "../db";
 import { cargarInhabiles } from "../inhabiles";
 import { DIA, diasRestantes, plazosDeOficio, type Inhabiles } from "../plazos";
-import { TIPOS_OFICIO, TIPOS_SIGNO } from "../catalogos";
+import { ETAPAS, TIPOS_OFICIO, TIPOS_SIGNO, fmtFecha } from "../catalogos";
+import { confirmarPresentados } from "../pendientes";
 import { consultarMarcanet, MarcanetCuotaError, MarcanetError, type ExpedienteMarcanet } from "./consulta";
 
 /** Tipo de oficio de la app a partir de la descripción del IMPI. null = no genera tarjeta (trámite interno o desconocido). */
@@ -47,6 +48,10 @@ export function ultimaActualizacion(r: ExpedienteMarcanet) {
 
 async function guardarDatos(db: PrismaClient, exp: Expediente, r: ExpedienteMarcanet) {
   const antes = new Set((await db.oficioImpi.findMany({ where: { expedienteId: exp.id }, select: { numero: true } })).map((o) => o.numero));
+  // Si MARCanet trae vacío algo que ya se tenía, la respuesta vino incompleta: no se toma como buena ni se guarda nada
+  const [promosAntes, tramitesAntes] = await Promise.all([db.promocionImpi.count({ where: { expedienteId: exp.id } }), db.tramiteImpi.count({ where: { expedienteId: exp.id } })]);
+  if ((antes.size && !r.oficios.length) || (promosAntes && !r.promociones.length) || (tramitesAntes && !r.tramites.length))
+    throw new MarcanetError("MARCanet respondió incompleto (no trajo oficios, promociones o trámites que ya se conocían)");
   for (const t of r.tramites) {
     await db.tramiteImpi.upsert({
       where: { expedienteId_folio_anio: { expedienteId: exp.id, folio: t.folio, anio: t.anio } },
@@ -65,12 +70,74 @@ async function guardarDatos(db: PrismaClient, exp: Expediente, r: ExpedienteMarc
       create: { expedienteId: exp.id, ...p },
     });
   }
-  return antes;
+  return { conocidos: antes, promosNuevas: r.promociones.length - promosAntes };
 }
 
-export async function sincronizarExpediente(db: PrismaClient, exp: Expediente, inhabiles: Inhabiles, hoy = new Date()): Promise<ResultadoExpediente> {
+/** Cuándo se intentó consultar por última vez (haya salido bien o mal): con esto avanza la cola sin que un error la bloquee. */
+export const ultimoIntento = (e: { marcanetSync: Date | null; marcanetIntento: Date | null }) =>
+  e.marcanetIntento && (!e.marcanetSync || e.marcanetIntento > e.marcanetSync) ? e.marcanetIntento : e.marcanetSync;
+/** ¿Falta intentarla desde `desde`? */
+export const faltaRevisar = (e: { marcanetSync: Date | null; marcanetIntento: Date | null }, desde: Date) => { const i = ultimoIntento(e); return !i || i < desde; };
+
+/**
+ * La consulta de esta marca falló: no se toca ningún dato ni la fecha de la última consulta correcta. Queda anotado el intento y el
+ * motivo. Si fue por falta de conexión no cuenta como intento: sigue primero en la cola.
+ */
+export async function anotarFalla(db: PrismaClient, expedienteId: string, mensaje: string, syncId?: string) {
+  await db.$transaction([
+    db.expediente.updateMany({ where: { id: expedienteId }, data: { marcanetError: mensaje, ...(!esFallaDeConexion(mensaje) && { marcanetIntento: new Date() }) } }),
+    db.revisionMarca.create({ data: { expedienteId, syncId: syncId ?? null, ok: false, error: mensaje } }),
+  ]).catch(() => {}); // (la marca se pudo borrar mientras se consultaba)
+}
+
+/** Consulta una marca y guarda todo lo que cambió, completo o nada (transacción). */
+export async function sincronizarExpediente(db: PrismaClient, exp: Expediente, inhabiles: Inhabiles, hoy = new Date(), syncId?: string): Promise<ResultadoExpediente> {
   const r = await consultarMarcanet(exp.numeroExpediente!, { tipo: exp.tipo, registro: exp.numeroRegistro, denominacion: exp.denominacion });
-  const conocidos = await guardarDatos(db, exp, r);
+  return guardarConsulta(db, exp.id, r, inhabiles, hoy, syncId);
+}
+
+/** Guarda una consulta correcta de MARCanet. Si algo falla a la mitad, no se guarda nada de esa marca. */
+export async function guardarConsulta(db: PrismaClient, expedienteId: string, r: ExpedienteMarcanet, inhabiles: Inhabiles, hoy = new Date(), syncId?: string) {
+  return db.$transaction(
+    async (tx) => {
+      // Se relee aquí: pudo cambiar (p. ej. el estatus manual) mientras se consultaba
+      const exp = await tx.expediente.findUnique({ where: { id: expedienteId } });
+      if (!exp) throw new MarcanetError("La marca ya no está en la app");
+      if (exp.numeroExpediente !== r.numeroExpediente) throw new MarcanetError("El número de expediente cambió durante la consulta");
+      const { res, cambios } = await aplicarConsulta(tx, exp, r, inhabiles, hoy);
+      cambios.push(...(await confirmarPresentados(tx, exp.id)));
+      if (cambios.length) await tx.revisionMarca.create({ data: { expedienteId: exp.id, syncId: syncId ?? null, ok: true, cambios: cambios.join(" · ") } });
+      return res;
+    },
+    { timeout: 90_000, maxWait: 20_000 }
+  );
+}
+
+async function aplicarConsulta(tx: Prisma.TransactionClient, exp: Expediente, r: ExpedienteMarcanet, inhabiles: Inhabiles, hoy: Date): Promise<{ res: ResultadoExpediente; cambios: string[] }> {
+  const db = tx as unknown as PrismaClient; // mismas consultas, dentro de la transacción
+  const cambios: string[] = [];
+  const { conocidos, promosNuevas } = await guardarDatos(db, exp, r);
+  const nuevosImpi = r.oficios.filter((o) => !conocidos.has(o.numero) && !INTERNO.test(o.descripcion));
+  if (nuevosImpi.length) cambios.push(`${nuevosImpi.length} ${nuevosImpi.length === 1 ? "oficio nuevo" : "oficios nuevos"}: ${nuevosImpi.map((o) => o.descripcion.toLowerCase()).join(", ")}`);
+  if (promosNuevas > 0) cambios.push(`${promosNuevas} ${promosNuevas === 1 ? "escrito presentado" : "escritos presentados"}`);
+
+  /** Estatus que indica MARCanet. Si está fijado a mano no se cambia: se guarda la diferencia para que el usuario elija. */
+  let etapa = exp.etapa;
+  const proponer = async (nueva: string, porque: string, extra: Prisma.ExpedienteUpdateInput = {}) => {
+    if (exp.etapaManual) {
+      const igual = nueva === exp.etapa;
+      await tx.expediente.update({ where: { id: exp.id }, data: igual ? { estatusImpi: null, estatusImpiEl: null } : { estatusImpi: nueva, ...(exp.estatusImpi !== nueva && { estatusImpiEl: new Date(), estatusImpiVisto: null }) } });
+      if (!igual && exp.estatusImpi !== nueva) cambios.push(`MARCanet indica «${ETAPAS[nueva]}» y el estatus manual es «${ETAPAS[exp.etapa]}» (sin cambiar: decide tú)`);
+      return;
+    }
+    if (nueva === etapa && !Object.keys(extra).length) return;
+    await tx.expediente.update({ where: { id: exp.id }, data: { etapa: nueva, ...extra } });
+    if (nueva !== etapa) {
+      cambios.push(`Estatus: ${ETAPAS[etapa] ?? etapa} → ${ETAPAS[nueva]}`);
+      await tx.evento.create({ data: { expedienteId: exp.id, fecha: new Date(), titulo: `Estatus: ${ETAPAS[etapa] ?? etapa} → ${ETAPAS[nueva]}`, detalle: porque, autor: "MARCanet" } });
+      etapa = nueva;
+    }
+  };
   const res: ResultadoExpediente = { nuevos: 0, contestados: 0, porRevisar: [] };
 
   // Datos del expediente
@@ -82,22 +149,30 @@ export async function sincronizarExpediente(db: PrismaClient, exp: Expediente, i
     where: { id: exp.id },
     data: {
       marcanetSync: new Date(),
+      marcanetIntento: new Date(),
       marcanetError: null,
       ...(ultima && { ultimaActImpi: ultima.texto, ultimaActImpiFecha: ultima.fecha, ultimaActImpiDe: ultima.de }),
       ...(r.numeroRegistro && { numeroRegistro: r.numeroRegistro }),
       ...(r.fechaConcesion && { fechaConcesion: r.fechaConcesion }),
+      // La vigencia es la de MARCanet, tal cual. Si una consulta no la trae, se conserva la que ya se tenía
+      ...(r.fechaVigencia && { fechaVigencia: r.fechaVigencia }),
       ...(!exp.fechaPresentacion && r.fechaPresentacion && { fechaPresentacion: r.fechaPresentacion }),
-      ...(concedida && exp.etapa !== "CONCEDIDA" && { etapa: "CONCEDIDA" }),
-      ...(abandonada && !exp.etapaManual && exp.etapa !== "ABANDONADA" && { etapa: "ABANDONADA" }),
     },
   });
+  if (r.fechaVigencia && r.fechaVigencia.getTime() !== exp.fechaVigencia?.getTime()) cambios.push(`Vigencia: ${exp.fechaVigencia ? `${fmtFecha(exp.fechaVigencia)} → ` : ""}${fmtFecha(r.fechaVigencia)}`);
+  if (concedida) await proponer("CONCEDIDA", [r.numeroRegistro && `Registro ${r.numeroRegistro}`, r.fechaConcesion && `concedida el ${fmtFecha(r.fechaConcesion)}`].filter(Boolean).join(" · ") || "MARCanet muestra la concesión");
+  else if (abandonada) await proponer("ABANDONADA", "MARCanet notificó que se considera abandonado el trámite");
 
   // Recién concedida: queda en el historial y aparece en Notificaciones › Marcas concedidas (últimos 90 días)
-  if (concedida && exp.etapa !== "CONCEDIDA") {
+  if (concedida && exp.etapa !== "CONCEDIDA" && exp.estatusImpi !== "CONCEDIDA") {
     res.concedida = true;
     const reg = r.numeroRegistro ?? exp.numeroRegistro;
     await db.evento.create({ data: { expedienteId: exp.id, fecha: r.fechaConcesion ?? new Date(), titulo: "El IMPI concedió la marca", detalle: [reg && `Registro ${reg}`, "Notificar al cliente y ofrecer el título de concesión"].filter(Boolean).join(" · "), autor: "MARCanet" } });
   }
+
+  // Oficio nuevo: la marca pasa a "con oficio" o "negativa" (si el estatus está fijado a mano, solo se avisa la diferencia)
+  const deOficio = (tipo: string, fNotif: Date, numero: string) =>
+    proponer(tipo === "NEGATIVA" || tipo === "CONFIRMA_ACTO" ? "NEGATIVA" : "CON_OFICIO", `${TIPOS_OFICIO[tipo]} · oficio ${numero} notificado el ${fmtFecha(fNotif)}`, { ultimoEstatus: `${TIPOS_OFICIO[tipo]} notificado ${fNotif.toISOString().slice(0, 10)} (MARCanet)` });
 
   // Oficios notificados → tablero
   for (const o of r.oficios) {
@@ -192,15 +267,15 @@ export async function sincronizarExpediente(db: PrismaClient, exp: Expediente, i
     if (venta) {
       // Ya vendida: entra directo como avisada / pagada, sin volver a pedir "ya avisé" ni "ya pagó"
       await db.servicio.update({ where: { id: venta.id }, data: { notificacionId: creada.id } });
-      await db.expediente.update({ where: { id: exp.id }, data: { etapa: tipo === "NEGATIVA" || tipo === "CONFIRMA_ACTO" ? "NEGATIVA" : "CON_OFICIO", ultimoEstatus: `${TIPOS_OFICIO[tipo]} notificado ${fNotif.toISOString().slice(0, 10)} (MARCanet)` } });
+      await deOficio(tipo, fNotif, o.numero);
       await db.evento.create({ data: { expedienteId: exp.id, fecha: fNotif, titulo: `Oficio en MARCanet (${TIPOS_OFICIO[tipo]}) ligado a la contestación ya vendida`, detalle: `${o.descripcion} · oficio ${o.numero} · venta del ${(venta.fechaContratacion ?? venta.creado).toISOString().slice(0, 10)} · ${textoPlazo({ tipo, fechaNotificacion: fNotif, ...plazos })}`, autor: "MARCanet" } });
       continue;
     }
-    await db.expediente.update({ where: { id: exp.id }, data: { etapa: tipo === "NEGATIVA" || tipo === "CONFIRMA_ACTO" ? "NEGATIVA" : "CON_OFICIO", ultimoEstatus: `${TIPOS_OFICIO[tipo]} notificado ${fNotif.toISOString().slice(0, 10)} (MARCanet)` } });
+    await deOficio(tipo, fNotif, o.numero);
     await db.evento.create({ data: { expedienteId: exp.id, fecha: fNotif, titulo: `Nuevo oficio detectado en MARCanet: ${TIPOS_OFICIO[tipo]}`, detalle: `${o.descripcion} · oficio ${o.numero} · ${textoPlazo({ tipo, fechaNotificacion: fNotif, ...plazos })}`, autor: "MARCanet" } });
     res.nuevos++;
   }
-  return res;
+  return { res, cambios };
 }
 
 /**
@@ -209,12 +284,13 @@ export async function sincronizarExpediente(db: PrismaClient, exp: Expediente, i
  * 3) el resto por turnos. La corrida se corta por tiempo, así que lo prioritario siempre entra.
  */
 export async function expedientesParaHoy(db: PrismaClient, rotacion = 150) {
+  const porIntento = (a: Expediente, b: Expediente) => (ultimoIntento(a)?.getTime() ?? 0) - (ultimoIntento(b)?.getTime() ?? 0);
   const hace2Anios = new Date(Date.now() - 730 * DIA);
   const conNumero = { numeroExpediente: { not: null }, tipo: { in: TIPOS_SIGNO } }; // patentes y diseños no están en MARCanet
   const enCurso = await db.expediente.findMany({
     where: { ...conNumero, notificaciones: { some: { estado: { in: ["RECIBIDA", "AVISADO", "EN_TRABAJO", "PAGAR_SISTEMA"] } } } },
-    orderBy: { marcanetSync: { sort: "asc", nulls: "first" } },
   });
+  enCurso.sort(porIntento);
   const idsEnCurso = new Set(enCurso.map((e) => e.id));
   const activos = [
     ...enCurso,
@@ -227,15 +303,15 @@ export async function expedientesParaHoy(db: PrismaClient, rotacion = 150) {
             { etapa: "NEGATIVA", OR: [{ fechaPresentacion: { gte: hace2Anios } }, { fechaPresentacion: null }] },
           ],
         },
-        orderBy: { marcanetSync: { sort: "asc", nulls: "first" } },
       })
-    ).filter((e) => !idsEnCurso.has(e.id)),
+    ).filter((e) => !idsEnCurso.has(e.id)).sort(porIntento),
   ];
   const ids = new Set(activos.map((e) => e.id));
   const resto = (
-    await db.expediente.findMany({ where: conNumero, orderBy: { marcanetSync: { sort: "asc", nulls: "first" } }, take: ids.size + rotacion })
+    await db.expediente.findMany({ where: conNumero })
   )
     .filter((e) => !ids.has(e.id))
+    .sort(porIntento)
     .slice(0, rotacion);
   return [...activos, ...resto].filter((e) => /^\d{5,8}$/.test(e.numeroExpediente ?? ""));
 }
@@ -281,7 +357,7 @@ export async function sincronizarMarcanet(opciones: { modo: string; expedientes?
       }
     }
     try {
-      const r = await sincronizarExpediente(db, exp, inhabiles);
+      const r = await sincronizarExpediente(db, exp, inhabiles, new Date(), sync.id);
       t.consultados++;
       t.nuevos += r.nuevos;
       t.contestados += r.contestados;
@@ -303,8 +379,8 @@ export async function sincronizarMarcanet(opciones: { modo: string; expedientes?
       t.errores++;
       consecutivos++;
       const msg = e instanceof Error ? e.message : String(e);
-      // Sin conexión con MARCanet no se marca como revisada: se vuelve a intentar en la siguiente corrida
-      if (!esFallaDeConexion(msg)) await db.expediente.update({ where: { id: exp.id }, data: { marcanetError: msg, marcanetSync: new Date() } });
+      // La fecha de la última consulta correcta no se mueve. Sin conexión, además, sigue pendiente en la cola
+      await anotarFalla(db, exp.id, msg, sync.id);
       if (/captcha/i.test(msg) || consecutivos >= 10) {
         mensaje = `Se detuvo: ${msg}${consecutivos >= 10 ? " (10 errores seguidos; MARCanet podría estar caído)" : ""}`;
         break;

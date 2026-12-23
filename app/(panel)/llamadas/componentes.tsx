@@ -136,8 +136,8 @@ export function Accesos({ vendedoras }: { vendedoras: { id: string; nombre: stri
 export function QuitarContacto({ id, nombre, llamadas = 0 }: { id: string; nombre: string; llamadas?: number }) {
   const { pendiente, mensaje, correr } = useAccion();
   const pregunta = llamadas
-    ? `¿Eliminar a ${nombre}? También se borran sus ${llamadas} ${llamadas === 1 ? "llamada registrada" : "llamadas registradas"}. No se puede deshacer.`
-    : `¿Eliminar a ${nombre} de los contactos asignados?`;
+    ? `¿Eliminar a ${nombre}? Se va a la papelera con sus ${llamadas} ${llamadas === 1 ? "llamada registrada" : "llamadas registradas"}.`
+    : `¿Eliminar a ${nombre} de los contactos asignados? Se va a la papelera.`;
   return (
     <>
       {mensaje && !mensaje.ok && <span className="mr-2 text-xs text-red-600">{mensaje.t}</span>}

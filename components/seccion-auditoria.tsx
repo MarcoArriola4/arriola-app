@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { ChevronDown, FileDown, SearchCheck } from "lucide-react";
+import { textoAuditada } from "@/lib/estatus";
 import type { Auditoria } from "@prisma/client";
 import { fmtFecha } from "@/lib/catalogos";
 import { aplicarCaducidad, categoriaDe, progresoAuditoria, type MarcaAuditada, type ResultadoAuditoria } from "@/lib/marcanet/auditoria";
@@ -68,10 +69,10 @@ export function SeccionAuditoria({ clienteId, a }: { clienteId: string; a: Audit
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
               {[
                 { t: "Encontradas", n: r.marcas.length, cls: "" },
-                { t: "Ganadas (registradas)", n: cuenta("GANADA"), cls: "text-green-700" },
+                { t: "Registradas", n: cuenta("GANADA"), cls: "text-green-700" },
                 { t: "En proceso", n: cuenta("PROCESO"), cls: "text-sky-700" },
-                { t: "Abandonadas, caducadas, negadas o vencidas", n: cuenta("PERDIDA"), cls: "text-red-700" },
-                { t: "No contratadas con nosotros", n: opo.length, cls: "text-violet-700" },
+                { t: "Abandonadas, negadas, caducadas o vencidas", n: cuenta("PERDIDA"), cls: "text-red-700" },
+                { t: "No contratadas", n: opo.length, cls: "text-violet-700" },
               ].map((x) => (
                 <div key={x.t} className="rounded-lg bg-neutral-50 px-3 py-2">
                   <p className={`text-xl font-semibold ${x.cls}`}>{x.n}</p>
@@ -91,7 +92,7 @@ export function SeccionAuditoria({ clienteId, a }: { clienteId: string; a: Audit
                         <span className="shrink-0 text-xs text-neutral-500">Clase {m.clase ?? "—"}</span>
                       </div>
                       <p className="text-[11px] text-neutral-500">Exp. {m.expediente}{m.registro && ` · Reg. ${m.registro}`}</p>
-                      <span className={`inline-block rounded px-1.5 py-0.5 text-[11px] font-medium ${TONO[m.tono]}`}>{m.estatus || "—"}</span>
+                      <span className={`inline-block rounded px-1.5 py-0.5 text-[11px] font-medium ${TONO[m.tono]}`}>{textoAuditada(m) || "—"}</span>
                       {[m.ddu, m.renovacion].filter((j) => j && (j.tono === "ambar" || j.tono === "rojo")).map((j) => <p key={j!.texto} className="text-[11px] font-medium text-amber-700">{j!.texto}</p>)}
                       <p className="text-[11px] text-neutral-400">{m.encontradaComo.map((x) => `${x.como === "TITULAR" ? "Titular" : "Apoderado"}: ${x.nombre}`).join(" · ")}</p>
                     </li>
@@ -106,7 +107,7 @@ export function SeccionAuditoria({ clienteId, a }: { clienteId: string; a: Audit
                           <td className="py-2 pr-3 font-medium">{m.denominacion}<span className="block text-[11px] font-normal text-neutral-400">{m.encontradaComo.map((x) => `${x.como === "TITULAR" ? "Titular" : "Apoderado"}: ${x.nombre}`).join(" · ")}</span></td>
                           <td className="py-2 pr-3 text-xs">{m.expediente}{m.registro && <span className="block text-neutral-400">Reg. {m.registro}</span>}</td>
                           <td className="py-2 pr-3 text-xs">{m.clase ?? "—"}</td>
-                          <td className="py-2 pr-3"><span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${TONO[m.tono]}`}>{m.estatus || "—"}</span></td>
+                          <td className="py-2 pr-3"><span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${TONO[m.tono]}`}>{textoAuditada(m) || "—"}</span></td>
                           <td className="py-2 text-xs text-neutral-500">{[m.ddu, m.renovacion].filter((j) => j && (j.tono === "ambar" || j.tono === "rojo")).map((j) => <span key={j!.texto} className="block font-medium text-amber-700">{j!.texto}</span>)}{m.ultimo ? `${fmtFecha(m.ultimo.fecha)} · ${m.ultimo.texto}` : "—"}</td>
                         </tr>
                       ))}

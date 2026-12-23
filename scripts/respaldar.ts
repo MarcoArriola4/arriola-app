@@ -1,20 +1,27 @@
-// Respaldo completo de la base (todas las tablas) a respaldos/base-AAAAMMDD-HHMM.json
-import { writeFileSync, mkdirSync } from "fs";
-import { Prisma } from "@prisma/client";
+// Respaldo completo de la base (todas las tablas). Solo lectura.
+//   npx tsx scripts/respaldar.ts                → respaldos/base-AAAAMMDDHHMM.json (sin cifrar, solo en esta computadora)
+//   npx tsx scripts/respaldar.ts --cifrado=ruta → archivo cifrado con RESPALDO_KEY (el que se guarda fuera)
+import { mkdirSync, writeFileSync } from "fs";
 import { db } from "../lib/db";
+import { abrirRespaldo, cifrarRespaldo, contar, huellas, leerBase } from "../lib/respaldo";
 
 async function main() {
-  const salida: Record<string, unknown[]> = {};
-  for (const m of Prisma.dmmf.datamodel.models) {
-    // SQL directo: funciona aunque el esquema del código sea más nuevo que el de la base
-    const existe = await db.$queryRawUnsafe<{ n: bigint }[]>(`select count(*) as n from information_schema.tables where table_name = '${m.name}'`);
-    if (Number(existe[0].n) === 0) continue;
-    salida[m.name] = await db.$queryRawUnsafe(`select * from "${m.name}"`);
+  const datos = await leerBase(db);
+  const destino = process.argv.find((a) => a.startsWith("--cifrado="))?.slice(10);
+  if (destino) {
+    const clave = process.env.RESPALDO_KEY ?? "";
+    const archivo = cifrarRespaldo(datos, clave);
+    // Se comprueba que abre y trae lo mismo antes de darlo por bueno
+    if (JSON.stringify(huellas(abrirRespaldo(archivo, clave))) !== JSON.stringify(huellas(datos))) throw new Error("El respaldo no pasó la comprobación");
+    writeFileSync(destino, archivo, { mode: 0o600 });
+    // (la bitácora de GitHub es pública: aquí no se escriben datos ni conteos)
+    console.log("Respaldo cifrado y comprobado");
+    return;
   }
-  mkdirSync("respaldos", { recursive: true });
+  mkdirSync("respaldos", { recursive: true, mode: 0o700 });
   const f = `respaldos/base-${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "")}.json`;
-  writeFileSync(f, JSON.stringify(salida));
-  console.log(f, Object.fromEntries(Object.entries(salida).map(([k, v]) => [k, v.length])));
+  writeFileSync(f, JSON.stringify(datos), { mode: 0o600 });
+  console.log(f, contar(datos));
 }
 
-main().finally(() => db.$disconnect());
+main().catch((e) => { console.error(e instanceof Error ? e.message : e); process.exitCode = 1; }).finally(() => db.$disconnect());

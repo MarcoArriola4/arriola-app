@@ -5,6 +5,7 @@ import {
   AlignmentType, BorderStyle, Document, Footer, HeadingLevel, ImageRun, Packer, PageOrientation, Paragraph, ShadingType, Table, TableCell, TableRow, TextRun, WidthType,
 } from "docx";
 import { redactarAuditoria } from "./redaccion-auditoria";
+import { textoAuditada } from "./estatus";
 import { categoriaDe, type MarcaAuditada, type ResultadoAuditoria } from "./marcanet/auditoria";
 import type { Juicio } from "./cumplimiento";
 
@@ -84,7 +85,7 @@ export async function auditoriaEnWord(datos: { cliente: string | null; nombres: 
     width: { size: 100, type: WidthType.PERCENTAGE },
     borders: bordesTabla,
     rows: [
-      new TableRow({ children: ["Marcas encontradas", "Ganadas (registradas)", "En proceso", "Abandonadas, caducadas, negadas o vencidas", "No contratadas con nosotros"].map((x) => celda([p(t(x, { size: 16, color: "666666" }))], { fondo: "F7F7F7" })) }),
+      new TableRow({ children: ["Marcas encontradas", "Registradas", "En proceso", "Abandonadas, negadas, caducadas o vencidas", "No contratadas"].map((x) => celda([p(t(x, { size: 16, color: "666666" }))], { fondo: "F7F7F7" })) }),
       new TableRow({ children: [r.marcas.length, cuentaCat("GANADA"), cuentaCat("PROCESO"), cuentaCat("PERDIDA"), noContratadas.length].map((n) => celda([p(t(String(n), { bold: true, size: 32 }))])) }),
     ],
   });
@@ -92,7 +93,7 @@ export async function auditoriaEnWord(datos: { cliente: string | null; nombres: 
   // Ganadas, en proceso y perdidas; dentro, por titular y por marca
   const titularDe = (m: MarcaAuditada) => m.encontradaComo.find((x) => x.como === "TITULAR")?.nombre ?? m.encontradaComo[0]?.nombre ?? "";
   const CATS = [
-    { id: "GANADA", titulo: "GANADAS · REGISTRADAS", color: "1B5E20" },
+    { id: "GANADA", titulo: "REGISTRADAS", color: "1B5E20" },
     { id: "PROCESO", titulo: "EN PROCESO", color: "0D47A1" },
     { id: "PERDIDA", titulo: "ABANDONADAS, CADUCADAS, NEGADAS O VENCIDAS", color: "B71C1C" },
   ];
@@ -120,7 +121,7 @@ export async function auditoriaEnWord(datos: { cliente: string | null; nombres: 
                     p(t(m.denominacion, { bold: true })),
                     p(t(m.tipoMarca, { size: 14, color: "777777" })),
                     p(t(m.encontradaComo.map((x) => `${x.como === "TITULAR" ? "Titular" : "Apoderado"}: ${x.nombre}`).join(" · "), { size: 14, color: "777777" })),
-                    p(t(m.enApp ? "Contratada con nosotros" : "No contratada con nosotros", { size: 14, bold: !m.enApp, color: m.enApp ? "1B5E20" : "5B21B6" })),
+                    p(t(m.enApp ? "Contratada" : "NO CONTRATADA", { size: 14, bold: !m.enApp, color: m.enApp ? "1B5E20" : "5B21B6" })),
                   ], { ancho: anchos[0] }),
                   celda([p(t(`Exp. ${m.expediente}`)), ...(m.registro ? [p(t(`Reg. ${m.registro}`))] : []), p(t(`Clase ${m.clase ?? "—"}`, { size: 15, color: "777777" }))], { ancho: anchos[1] }),
                   celda([
@@ -129,7 +130,7 @@ export async function auditoriaEnWord(datos: { cliente: string | null; nombres: 
                     p(t(`Vigencia: ${m.vigencia ? fecha(m.vigencia) : "—"}`, { size: 15 })),
                   ], { ancho: anchos[2] }),
                   celda([
-                    p(t(m.estatus || "—", { bold: true, color: COLOR_TONO[m.tono].texto })),
+                    p(t(textoAuditada(m) || "—", { bold: true, color: COLOR_TONO[m.tono].texto })),
                     ...(m.ultimo ? [p(t(`Último movimiento: ${fecha(m.ultimo.fecha)} · ${m.ultimo.texto}`, { size: 14, color: "555555" }))] : []),
                   ], { ancho: anchos[3], fondo: COLOR_TONO[m.tono].fondo }),
                   celda([m.ddu, m.renovacion].filter(Boolean).length ? ([m.ddu, m.renovacion].filter(Boolean) as Juicio[]).map(linea) : [p(t(cat.id === "GANADA" ? "Sin fecha de concesión" : "No aplica (no registrada)", { size: 15, color: "888888" }))], { ancho: anchos[4] }),
@@ -178,7 +179,7 @@ export async function auditoriaEnWord(datos: { cliente: string | null; nombres: 
           ...(noContratadas.length
             ? [
                 new Paragraph({ spacing: { before: 300, after: 60 }, children: [t(`MARCAS NO CONTRATADAS CON ARRIOLA ABOGADOS · ${noContratadas.length}`, { bold: true, size: 18, color: "5B21B6" })] }),
-                new Paragraph({ children: [t(noContratadas.map((m) => `${m.denominacion} (exp. ${m.expediente}${m.clase ? `, clase ${m.clase}` : ""}) – ${m.estatus}`).join(" · "), { size: 16, color: "444444" })] }),
+                new Paragraph({ children: [t(noContratadas.map((m) => `${m.denominacion} (exp. ${m.expediente}${m.clase ? `, clase ${m.clase}` : ""}) – ${textoAuditada(m)}`).join(" · "), { size: 16, color: "444444" })] }),
               ]
             : []),
           ...secciones,

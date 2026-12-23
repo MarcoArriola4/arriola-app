@@ -1,5 +1,6 @@
 import ExcelJS from "exceljs";
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
+import { guardarCopia } from "./papelera";
 import { cifrar } from "./crypto";
 import { MONTOS_REGISTRO_NUEVO, claveVendedor, normalizarNombre, personaDeTitular } from "./catalogos";
 import { diasRestantes, plazosDeOficio, sumarMeses } from "./plazos";
@@ -322,7 +323,9 @@ export async function importarExcel(db: PrismaClient, archivo: string | Buffer, 
     return base;
   };
 
-  const procesar = async (grupo: Fila[]) => {
+  // Cada marca se importa completa o no se toca (transacción)
+  const procesar = (grupo: Fila[]) => db.$transaction((tx) => procesarMarca(tx, grupo), { timeout: 60_000, maxWait: 60_000 });
+  const procesarMarca = async (tx: Prisma.TransactionClient, grupo: Fila[]) => {
     const primera = grupo[0];
     const titular = grupo.find((f) => f.nombre)?.nombre;
     const denominacion = grupo.find((f) => f.marca)?.marca;
@@ -389,27 +392,34 @@ export async function importarExcel(db: PrismaClient, archivo: string | Buffer, 
     const sinNumero = primera.id
       ? null
       : // (si en la app ya se le puso número, es la misma marca: no se crea otra)
-        (await db.expediente.findFirst({ where: { clienteId, numeroExpediente: null, denominacion: { equals: denominacion, mode: "insensitive" } }, orderBy: { creado: "asc" } })) ??
-        (await db.expediente.findFirst({ where: { clienteId, denominacion: { equals: denominacion, mode: "insensitive" }, servicios: { some: { filaExcel: { in: grupo.map((f) => f.fila) } } } }, orderBy: { creado: "asc" } }));
+        (await tx.expediente.findFirst({ where: { clienteId, numeroExpediente: null, denominacion: { equals: denominacion, mode: "insensitive" } }, orderBy: { creado: "asc" } })) ??
+        (await tx.expediente.findFirst({ where: { clienteId, denominacion: { equals: denominacion, mode: "insensitive" }, servicios: { some: { filaExcel: { in: grupo.map((f) => f.fila) } } } }, orderBy: { creado: "asc" } }));
     const exp = primera.id
       ? await (async () => {
           // Estatus fijado a mano por el admin: se respeta
-          const previo = await db.expediente.findUnique({ where: { numeroExpediente: primera.id! }, select: { etapa: true, etapaManual: true } });
+          const previo = await tx.expediente.findUnique({ where: { numeroExpediente: primera.id! }, select: { etapa: true, etapaManual: true } });
           const d = previo?.etapaManual ? { ...data, etapa: previo.etapa } : data;
-          return db.expediente.upsert({ where: { numeroExpediente: primera.id! }, update: d, create: { ...data, numeroExpediente: primera.id } });
+          return tx.expediente.upsert({ where: { numeroExpediente: primera.id! }, update: d, create: { ...data, numeroExpediente: primera.id } });
         })()
       : sinNumero
-        ? await db.expediente.update({ where: { id: sinNumero.id }, data: sinNumero.etapaManual ? { ...data, etapa: sinNumero.etapa } : data })
-        : await db.expediente.create({ data });
+        ? await tx.expediente.update({ where: { id: sinNumero.id }, data: sinNumero.etapaManual ? { ...data, etapa: sinNumero.etapa } : data })
+        : await tx.expediente.create({ data });
     resumen.expedientes++;
 
     // Reimportar sin duplicar: se reemplazan servicios y eventos que vienen del Excel
     // (lo editado en la app se conserva)
-    await db.servicio.deleteMany({ where: { expedienteId: exp.id, filaExcel: { not: null }, editadoEnApp: false } });
-    await db.evento.deleteMany({ where: { expedienteId: exp.id, importado: true } });
-    const editados = await db.servicio.findMany({ where: { expedienteId: exp.id, filaExcel: { not: null }, editadoEnApp: true } });
+    // (lo que se reemplaza queda en la papelera si el Excel nuevo trae algo distinto)
+    const suyos = { expedienteId: exp.id };
+    const delExcel = { Servicio: { ...suyos, filaExcel: { not: null }, editadoEnApp: false }, Evento: { ...suyos, importado: true }, Notificacion: { ...suyos, editadoEnApp: false, numeroOficio: null } };
+    const leerDelExcel = async () => ({
+      Servicio: await tx.servicio.findMany({ where: delExcel.Servicio }), Evento: await tx.evento.findMany({ where: delExcel.Evento }), Notificacion: await tx.notificacion.findMany({ where: delExcel.Notificacion }),
+    });
+    const antes = await leerDelExcel();
+    await tx.servicio.deleteMany({ where: delExcel.Servicio });
+    await tx.evento.deleteMany({ where: delExcel.Evento });
+    const editados = await tx.servicio.findMany({ where: { expedienteId: exp.id, filaExcel: { not: null }, editadoEnApp: true } });
     // Cobros dados de alta en la app: si el Excel trae el mismo (misma marca y fecha), se queda el de la app
-    const deLaApp = await db.servicio.findMany({ where: { expedienteId: exp.id, filaExcel: null }, select: { fechaContratacion: true, costo: true } });
+    const deLaApp = await tx.servicio.findMany({ where: { expedienteId: exp.id, filaExcel: null }, select: { fechaContratacion: true, costo: true } });
     const mismaFecha = (a: Date | null, b: Date | null) => !!a && !!b && a.getTime() === b.getTime();
 
     for (const [i, f] of grupo.entries()) {
@@ -418,7 +428,7 @@ export async function importarExcel(db: PrismaClient, archivo: string | Buffer, 
       // (una fila con el número de expediente de otra marca del cliente se respeta tal cual: es un cobro distinto)
       if (deLaApp.some((s) => mismaFecha(s.fechaContratacion, f.fechaPago) || (!f.fechaPago && s.costo != null && s.costo === calcularPagos(f).costo))) continue;
       const pagos = calcularPagos(f);
-      await db.servicio.create({
+      await tx.servicio.create({
         data: {
           expedienteId: exp.id,
           tipo: tipoDeFila(grupo, i, pagos.costo),
@@ -440,7 +450,7 @@ export async function importarExcel(db: PrismaClient, archivo: string | Buffer, 
     }
 
     if (eventos.length) {
-      await db.evento.createMany({ data: eventos.map((e) => ({ ...e, expedienteId: exp.id, importado: true })) });
+      await tx.evento.createMany({ data: eventos.map((e) => ({ ...e, expedienteId: exp.id, importado: true })) });
     }
 
     // ── Notificaciones (oficios) ──
@@ -448,8 +458,8 @@ export async function importarExcel(db: PrismaClient, archivo: string | Buffer, 
     // contestación (col. H): verde = contestada, morado = pagada y por trabajar, azul = la sube el cliente,
     // rojo = problema / no se presentó. Lo creado o movido en la app no se toca.
     // Se conservan las tarjetas movidas en la app y las verificadas con MARCanet (tienen número de oficio)
-    await db.notificacion.deleteMany({ where: { expedienteId: exp.id, editadoEnApp: false, numeroOficio: null } });
-    const conservadas = await db.notificacion.findMany({ where: { expedienteId: exp.id }, select: { tipo: true, fechaNotificacion: true, numeroOficio: true } });
+    await tx.notificacion.deleteMany({ where: delExcel.Notificacion });
+    const conservadas = await tx.notificacion.findMany({ where: { expedienteId: exp.id }, select: { tipo: true, fechaNotificacion: true, numeroOficio: true } });
     const yaEnApp = (tipo: string, f: Date) =>
       conservadas.some((n) => n.tipo === tipo && Math.abs(n.fechaNotificacion.getTime() - f.getTime()) <= (n.numeroOficio ? 20 : 3) * 864e5);
     const pagadoDe = (f: Fila) => calcularPagos(f).pagado;
@@ -489,7 +499,7 @@ export async function importarExcel(db: PrismaClient, archivo: string | Buffer, 
       const medio = estado === "CONTESTADA" && trabajo && (tipo === "NEGATIVA" || tipo === "CONFIRMA_ACTO")
         ? (/j\.?\s?n|nulidad|juicio/i.test(trabajo.trabajadoTxt ?? "") ? "NULIDAD" : /r\.?\s?r|revisi|recurso/i.test(trabajo.trabajadoTxt ?? "") ? "REVISION" : null)
         : null;
-      await db.notificacion.create({
+      await tx.notificacion.create({
         data: { expedienteId: exp.id, tipo, fechaNotificacion: fNotif, ...plazos, estado, fechaPago, fechaContestacion, medioDefensa: medio, notas: nota },
       });
       resumen.notificaciones++;
@@ -524,6 +534,15 @@ export async function importarExcel(db: PrismaClient, archivo: string | Buffer, 
       const fNotif = fechaEnTexto(f.trabajadoTxt);
       if (tipo && fNotif) await crear(tipo, fNotif, f.trabajadoTxt, f);
     }
+    // Solo se guarda lo que de verdad cambió: reimportar el mismo Excel no llena la papelera
+    const ahora = await leerDelExcel();
+    const contenido = (f: Record<string, unknown>) => JSON.stringify(Object.entries(f).filter(([c]) => !["id", "creado", "actualizado", "expedienteId", "notificacionId", "filaExcel"].includes(c)).sort(([x], [y]) => (x < y ? -1 : 1)));
+    const cambiadas = <T extends Record<string, unknown>>(viejas: T[], nuevas: T[]) => {
+      const quedan = nuevas.map(contenido);
+      return viejas.filter((v) => { const n = quedan.indexOf(contenido(v)); if (n >= 0) quedan.splice(n, 1); return n < 0; });
+    };
+    await guardarCopia(tx, { Servicio: cambiadas(antes.Servicio, ahora.Servicio), Evento: cambiadas(antes.Evento, ahora.Evento), Notificacion: cambiadas(antes.Notificacion, ahora.Notificacion) },
+      { tipo: "IMPORTACION", titulo: denominacion, detalle: "Datos anteriores del Excel, reemplazados al volver a importarlo", autor: "Importación de Excel" });
   };
 
   // Varias marcas a la vez (cada una es independiente)
