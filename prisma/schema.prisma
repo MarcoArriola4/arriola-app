@@ -555,3 +555,31 @@ model Papelera {
   @@index([creado])
   @@index([tipo])
 }
+
+// Comparación del Excel de pagos con la app: cada diferencia espera la decisión del administrador
+model RevisionExcel {
+  id           String    @id @default(cuid())
+  clave        String    @unique // identifica la fila del Excel (marca + fecha + costo…): lo cancelado no se vuelve a proponer
+  tipo         String // MARCA (no está en la app) | SERVICIO (la marca está, ese cobro no) | PAGO (montos distintos) | NUMERO (falta el expediente)
+  estado       String    @default("PENDIENTE") // PENDIENTE | APROBADA | CANCELADA
+  fila         Int // renglón en el Excel
+  cliente      String
+  denominacion String
+  datos        String // JSON con lo que trae el Excel (la contraseña del IMPI va cifrada)
+  aviso        String? // algo que conviene revisar antes de aprobar
+  expedienteId String?
+  servicioId   String?
+  creado       DateTime  @default(now())
+  revisadoEl   DateTime?
+  revisadoPor  String?
+
+  @@index([estado, tipo])
+}
+
+model CargaExcel {
+  id      String   @id @default(cuid())
+  archivo String
+  autor   String?
+  resumen String // JSON: filas leídas, iguales, omitidas…
+  creado  DateTime @default(now())
+}

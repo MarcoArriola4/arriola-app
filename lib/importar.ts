@@ -172,7 +172,7 @@ function credenciales(...vals: (string | null)[]) {
   return null;
 }
 
-type Fila = {
+export type Fila = {
   fila: number;
   origen: string | null;
   nombre: string;
@@ -211,12 +211,15 @@ export type OpcionesImportacion = {
   rango?: [number, number];
 };
 
-export async function importarExcel(db: PrismaClient, archivo: string | Buffer, hoy = new Date(), opciones: OpcionesImportacion = {}): Promise<ResumenImportacion> {
+/**
+ * Lee la pestaña "Pagos" y agrupa sus filas por marca. No toca la base (`alias`: vendedores renombrados en la app).
+ * `todo`: también los pagos sin nombre de marca (cada uno aparte) o sin número consecutivo. Solo para comparar: ahí decide el administrador.
+ */
+export async function leerPagos(archivo: string | Buffer | ArrayBuffer, alias: Map<string, string>, todo = false) {
   const wb = new ExcelJS.Workbook();
   if (typeof archivo === "string") await wb.xlsx.readFile(archivo);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   else await wb.xlsx.load(archivo as any);
-  const inhabiles = await cargarInhabiles(db);
   const ws = wb.worksheets.find((w) => w.name.trim().toLowerCase() === "pagos");
   if (!ws) throw new Error('No se encontró la pestaña "Pagos"');
 
@@ -225,10 +228,10 @@ export async function importarExcel(db: PrismaClient, archivo: string | Buffer, 
   const COLS_VENDEDOR = [15, 16, 17, 18, 19, 20, 21, 22];
   const nombreVendedor = (c: number) => texto(valor(encabezados.getCell(c).value))?.replace(/^Salario\s+/i, "") ?? `Columna ${String.fromCharCode(64 + c)}`;
 
-  const alias = new Map((await db.aliasVendedor.findMany()).map((a) => [a.clave, a.nombre]));
   const conAlias = (v: string | null) => (v ? alias.get(claveVendedor(v)) ?? v : null);
 
   const filas: Fila[] = [];
+  const ignoradas: number[] = []; // renglones con datos que no se pudieron identificar (se avisa cuáles son)
   ws.eachRow((row, n) => {
     const g = (c: number) => valor(row.getCell(c).value);
     const num = g(C.num);
@@ -240,7 +243,11 @@ export async function importarExcel(db: PrismaClient, archivo: string | Buffer, 
     // sin consecutivo, solo si trae número de expediente y algo en la col. H (filas de trabajo agregadas después)
     const conNumero = typeof num === "number" && ((nombre && marca) || id);
     const deTrabajo = !!id && row.getCell(C.trabajado).value != null;
-    if (!conNumero && !deTrabajo) return;
+    const esPago = todo && n > 5 && !!nombre && (typeof g(C.costo) === "number" || !!fechaDe(g(C.fechaPago)));
+    if (!conNumero && !deTrabajo && !esPago) {
+      if (n > 5 && (nombre || marca || id) && (numero(g(C.costo)) || fechaDe(g(C.fechaPago)))) ignoradas.push(n);
+      return;
+    }
     const trabajado = g(C.trabajado);
     const fillH = row.getCell(C.trabajado).fill;
     const argbH = fillH && fillH.type === "pattern" && fillH.pattern === "solid" ? fillH.fgColor?.argb : null;
@@ -285,9 +292,39 @@ export async function importarExcel(db: PrismaClient, archivo: string | Buffer, 
   // Agrupar filas por expediente (número del IMPI, o cliente+marca si aún no tiene)
   const grupos = new Map<string, Fila[]>();
   for (const f of filas) {
-    const k = f.id ?? `${normalizarNombre(f.nombre)}|${normalizarNombre(f.marca)}`;
+    const k = f.id ?? (f.marca ? `${normalizarNombre(f.nombre)}|${normalizarNombre(f.marca)}` : `SIN MARCA|${f.fila}`);
     grupos.set(k, [...(grupos.get(k) ?? []), f]);
   }
+  return { filas, grupos, ignoradas };
+}
+
+/**
+ * Cada fila es un proceso distinto (requisitos, anterioridad, concesión…). En una fila posterior de la misma marca,
+ * un cobro de $7,400, $3,700 (50 %), $9,400 o $9,300 es un registro nuevo pagado.
+ */
+export function tipoDeFila(grupo: Fila[], i: number, costo: number | null) {
+  const f = grupo[i];
+  const base = i > 0 && f.trabajado instanceof Date && grupo.slice(0, i).some((p) => p.respuesta && tipoOficio(p.respuesta))
+    ? "CONTESTACION"
+    : tipoServicio(`${f.trabajadoTxt ?? ""} ${f.respuesta ?? ""}`, i === 0);
+  if (i > 0 && costo != null && MONTOS_REGISTRO_NUEVO.includes(costo) && base !== "DDU" && base !== "RENOVACION") return "REGISTRO";
+  return base;
+}
+
+export const leerAlias = async (db: PrismaClient) => new Map((await db.aliasVendedor.findMany()).map((a) => [a.clave, a.nombre]));
+/** Servicio de un pago que aún no trae marca (no se sabe si es el primero del cliente). */
+export function tipoSinMarca(f: Fila) {
+  const t = `${f.trabajadoTxt ?? ""} ${f.respuesta ?? ""}`;
+  if (/t[ií]tulo/i.test(t)) return "TITULO";
+  const tipo = tipoServicio(t, false);
+  return tipo === "OTRO" && (!t.trim() || /\br\.?\s?a\b|vo\.?\s?bo|marca/i.test(t)) ? "REGISTRO" : tipo;
+}
+/** Texto original de la col. J ("si", "Faltan", "x3"…). */
+export const textoPagoDe = (f: Fila) => (typeof f.pago === "string" ? f.pago.trim() || null : typeof f.pago === "number" && f.pago < 100 ? String(f.pago) : null);
+
+export async function importarExcel(db: PrismaClient, archivo: string | Buffer, hoy = new Date(), opciones: OpcionesImportacion = {}): Promise<ResumenImportacion> {
+  const inhabiles = await cargarInhabiles(db);
+  const { filas, grupos } = await leerPagos(archivo, await leerAlias(db));
 
   const resumen: ResumenImportacion = { filas: filas.length, clientes: 0, expedientes: 0, servicios: 0, notificaciones: 0, conCredenciales: 0 };
 
@@ -309,19 +346,6 @@ export async function importarExcel(db: PrismaClient, archivo: string | Buffer, 
   const clientes = new Map((await db.cliente.findMany({ select: { id: true, nombreNorm: true } })).map((c) => [c.nombreNorm, c.id]));
 
   const omitidos = new Set((await db.omitido.findMany({ select: { clave: true } })).map((o) => o.clave));
-
-  /**
-   * Cada fila es un proceso distinto (requisitos, anterioridad, concesión…). En una fila posterior de la misma marca,
-   * un cobro de $7,400, $3,700 (50 %), $9,400 o $9,300 es un registro nuevo pagado.
-   */
-  const tipoDeFila = (grupo: Fila[], i: number, costo: number | null) => {
-    const f = grupo[i];
-    const base = i > 0 && f.trabajado instanceof Date && grupo.slice(0, i).some((p) => p.respuesta && tipoOficio(p.respuesta))
-      ? "CONTESTACION"
-      : tipoServicio(`${f.trabajadoTxt ?? ""} ${f.respuesta ?? ""}`, i === 0);
-    if (i > 0 && costo != null && MONTOS_REGISTRO_NUEVO.includes(costo) && base !== "DDU" && base !== "RENOVACION") return "REGISTRO";
-    return base;
-  };
 
   // Cada marca se importa completa o no se toca (transacción)
   const procesar = (grupo: Fila[]) => db.$transaction((tx) => procesarMarca(tx, grupo), { timeout: 60_000, maxWait: 60_000 });
@@ -438,7 +462,7 @@ export async function importarExcel(db: PrismaClient, archivo: string | Buffer, 
           origenVenta: f.origen,
           vendedor: f.vendedor,
           columnasVenta: f.columnasVenta,
-          textoPago: typeof f.pago === "string" ? f.pago.trim() || null : typeof f.pago === "number" && f.pago < 100 ? String(f.pago) : null,
+          textoPago: textoPagoDe(f),
           avance: f.trabajadoTxt,
           estadoTrabajo: f.estadoTrabajo,
           respuestaImpi: f.respuesta,

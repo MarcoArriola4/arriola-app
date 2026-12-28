@@ -32,6 +32,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<Re
     Promise.all([db.cliente.count(), db.expediente.count(), db.servicio.count()]),
   ]);
   const enPapelera = await db.papelera.count({ where: { tipo: { not: "IMPORTACION" } } });
+  const porExcel = await db.revisionExcel.count({ where: { estado: "PENDIENTE" } });
   const msg: [string, boolean] | null =
     sp.ok === "usuario" ? ["Usuario creado.", true]
     : sp.error === "corta" ? ["La contraseña debe tener al menos 8 caracteres.", false]
@@ -72,7 +73,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<Re
       </div>
 
       <nav aria-label="Herramientas" className="card mb-6 divide-y divide-black/5 text-sm">
-        {([["/actualizaciones", "Centro de actualizaciones", "Qué cambió, qué falló y qué falta por consultar en MARCanet"], ["/admin/papelera", `Papelera (${enPapelera.toLocaleString("es-MX")})`, "Todo lo eliminado se puede restaurar; nada se borra solo"], ["/admin/no-contratadas", "Traer marcas no contratadas", "Vista previa de lo que hay en las auditorías guardadas, antes de aplicarlo"]] as const).map(([href, t, d]) => (
+        {([["/admin/excel", porExcel ? `Comparar Excel de pagos (${porExcel})` : "Comparar Excel de pagos", "Sube tu Excel y aprueba o cancela lo que falte en la app"], ["/actualizaciones", "Centro de actualizaciones", "Qué cambió, qué falló y qué falta por consultar en MARCanet"], ["/admin/papelera", `Papelera (${enPapelera.toLocaleString("es-MX")})`, "Todo lo eliminado se puede restaurar; nada se borra solo"], ["/admin/no-contratadas", "Traer marcas no contratadas", "Vista previa de lo que hay en las auditorías guardadas, antes de aplicarlo"]] as const).map(([href, t, d]) => (
           <Link key={href} href={href} className="flex flex-wrap items-baseline gap-x-4 px-4 py-3 hover:bg-neutral-50"><span className="basis-56 font-semibold">{t}</span><span className="text-neutral-600">{d}</span></Link>
         ))}
       </nav>
