@@ -7,11 +7,13 @@ import { requerirAdmin, requerirPermiso, requerirSesion } from "@/lib/auth";
 import { cifrar, descifrar } from "@/lib/crypto";
 import { plazosDeOficio } from "@/lib/plazos";
 import { cargarInhabiles, recalcularPlazos } from "@/lib/inhabiles";
-import { ESTADOS_TRABAJO, ETAPAS, PRECIO_TITULO, SEGUIMIENTOS_DEUDA, TIPOS_SERVICIO, TIPOS_SIGNO, claveVendedor, normalizarNombre, TIPOS_OFICIO } from "@/lib/catalogos";
+import { ESTADOS_TRABAJO, ETAPAS, PRECIO_TITULO, SEGUIMIENTOS_DEUDA, TIPOS_SERVICIO, TIPOS_SIGNO, esSigno, claveVendedor, normalizarNombre, TIPOS_OFICIO } from "@/lib/catalogos";
 import { enviarResumen } from "@/lib/alertas";
 import { anotarFalla, faltaRevisar, sincronizarExpediente, sincronizarMarcanet, ultimoIntento } from "@/lib/marcanet/sincronizar";
 import { eliminar, moverAPapelera } from "@/lib/papelera";
 import { vincularPorNumero } from "@/lib/no-contratadas";
+import { soltarExpedienteAnterior, tieneDatosImpi } from "@/lib/cambio-expediente";
+import { numeroValido } from "@/lib/pendientes";
 import { sello } from "@/lib/sello";
 import { SELECT_ESTATUS, estatusDe, textoAuditada, textoEstatus } from "@/lib/estatus";
 import { expedientesDelBarrido } from "@/lib/marcanet/seleccion";
@@ -212,7 +214,7 @@ export async function crearExpediente(form: FormData) {
   redirect(`/clientes/${clienteId}?marca=${e.id}`);
 }
 
-export type ResultadoEdicion = { ok: boolean; mensaje?: string; conflicto?: { id: string; denominacion: string; cliente: string; numero: string } };
+export type ResultadoEdicion = { ok: boolean; mensaje?: string; conflicto?: { id: string; denominacion: string; cliente: string; numero: string }; cambioDe?: string; revisar?: boolean };
 
 export async function actualizarExpediente(form: FormData): Promise<ResultadoEdicion> {
   await requerirPermiso("marcas");
@@ -231,26 +233,45 @@ export async function actualizarExpediente(form: FormData): Promise<ResultadoEdi
       };
     }
   }
-  await db.expediente.update({
-    where: { id },
-    data: {
-      denominacion: str(form, "denominacion") ?? antes.denominacion,
-      tipo: str(form, "tipo") ?? antes.tipo,
-      numeroExpediente: str(form, "numeroExpediente"),
-      numeroRegistro: str(form, "numeroRegistro"),
-      etapa,
-      ...(etapa !== antes.etapa && fijarManual(antes)),
-      fechaPresentacion: fecha(form, "fechaPresentacion"),
-      fechaConcesion: fecha(form, "fechaConcesion"),
-      notas: str(form, "notas"),
-    },
-  });
+  const sesion = await requerirSesion();
+  // Cambió el número y hay datos del IMPI del anterior: se pregunta si es una solicitud nueva o solo una corrección
+  const conDatos = !!numero && numero !== antes.numeroExpediente && esSigno(antes.tipo) && (await tieneDatosImpi(db, antes));
+  const elegido = str(form, "cambioExpediente");
+  const cambio = conDatos && (elegido === "NUEVA" || elegido === "CORRECCION") ? elegido : null;
+  if (conDatos && !cambio) return { ok: false, cambioDe: antes.numeroExpediente ?? "sin número" };
+  if (cambio && !numeroValido(numero)) return { ok: false, mensaje: "El número de expediente lleva solo números (de 5 a 8)." };
+  const registro = str(form, "numeroRegistro"), presentacion = fecha(form, "fechaPresentacion"), concesion = fecha(form, "fechaConcesion");
+  const igual = (a: Date | null, b: Date | null) => a?.getTime() === b?.getTime();
+  await db.$transaction(async (tx) => {
+    const limpio = cambio ? await soltarExpedienteAnterior(tx, antes, cambio, numero!, sesion.nombre) : {};
+    const nueva = cambio === "NUEVA";
+    await tx.expediente.update({
+      where: { id },
+      data: {
+        denominacion: str(form, "denominacion") ?? antes.denominacion,
+        tipo: str(form, "tipo") ?? antes.tipo,
+        numeroExpediente: numero,
+        numeroRegistro: registro,
+        etapa,
+        ...(etapa !== antes.etapa && fijarManual(antes)),
+        fechaPresentacion: presentacion,
+        fechaConcesion: concesion,
+        notas: str(form, "notas"),
+        ...limpio,
+        // Solicitud nueva: lo que se escribió en este mismo formulario sí se respeta; lo que venía del anterior se limpia
+        ...(nueva && registro !== antes.numeroRegistro && { numeroRegistro: registro }),
+        ...(nueva && !igual(presentacion, antes.fechaPresentacion) && { fechaPresentacion: presentacion }),
+        ...(nueva && !igual(concesion, antes.fechaConcesion) && { fechaConcesion: concesion }),
+        ...(nueva && etapa !== antes.etapa && etapa !== "EN_TRAMITE" && { etapa, etapaManual: true }),
+      },
+    });
+  }, { timeout: 60_000, maxWait: 15_000 });
   if (etapa !== antes.etapa) {
     await db.evento.create({ data: { autor: (await requerirSesion()).nombre, expedienteId: id, fecha: new Date(), titulo: `Estatus cambiado: ${ETAPAS[antes.etapa] ?? antes.etapa} → ${ETAPAS[etapa] ?? etapa}`, detalle: str(form, "motivo") ?? "Al editar los datos del expediente" } });
   }
-  if (numero && numero !== antes.numeroExpediente) await vincularPorNumero(db, numero, id, (await requerirSesion()).nombre);
+  if (numero && numero !== antes.numeroExpediente) await vincularPorNumero(db, numero, id, sesion.nombre);
   refrescar(id);
-  return { ok: true };
+  return { ok: true, revisar: !!cambio };
 }
 
 /**

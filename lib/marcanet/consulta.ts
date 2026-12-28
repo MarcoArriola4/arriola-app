@@ -267,8 +267,9 @@ export async function consultarMarcanet(numeroExpediente: string, pista?: PistaE
     }
   }
 
-  // Toda ficha trae su solicitud con su lupa: si hay trámites que abrir y ninguna lupa llegó, la respuesta vino incompleta
-  if (filasTramites.some((c) => /SOLICITUD DE REGISTRO|RECURSO DE REVISI/i.test(c[3] ?? "")) && !botones.length) throw new MarcanetError("MARCanet respondió incompleto (no llegaron los oficios)");
+  // Una solicitud recién presentada no trae lupa mientras el IMPI no emite nada: su renglón llega completo con «Ver detalle» vacío
+  // (8 columnas). Si no hay ninguna lupa y el renglón tampoco llegó completo, la respuesta sí vino incompleta
+  if (!botones.length && filasTramites.some((c) => /SOLICITUD DE REGISTRO|RECURSO DE REVISI/i.test(c[3] ?? "") && !(c.length === 8 && !c[7]))) throw new MarcanetError("MARCanet respondió incompleto (no llegaron los oficios)");
 
   return {
     numeroExpediente,

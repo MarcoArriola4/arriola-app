@@ -99,3 +99,50 @@ test("vigencia: una consulta que no la trae no borra la que había; repetir la c
   assert.equal((await db.expediente.findUniqueOrThrow({ where: { id: m.id } })).fechaVigencia!.getTime(), dia("2036-05-05").getTime());
   assert.equal(await db.oficioImpi.count({ where: { expedienteId: m.id } }), 1);
 });
+
+const RENGLON = '<td></td><td>499750</td><td>2026</td><td>SOLICITUD DE REGISTRO</td><td>30/11/2026</td><td></td><td></td><td></td>';
+const recien = (n: string, renglon = RENGLON) => ficha(n).replace(/<tr>.*<\/tr>/, `<tr>${renglon}</tr>`);
+
+test("solicitud recién presentada: sin oficios todavía es una respuesta correcta; con el renglón cortado, no", async () => {
+  simular("3000998", { ficha: recien("3000998") });
+  const r = await consulta.consultarMarcanet("3000998");
+  assert.deepEqual([r.oficios.length, r.tramites.length], [0, 1]);
+  simular("3000998", { ficha: recien("3000998", RENGLON.replace(/<td><\/td>$/, "")) });
+  await assert.rejects(consulta.consultarMarcanet("3000998"), /incompleto/);
+});
+
+test("si ya se conocían oficios y la ficha llega sin lupa, no se toma como buena", async () => {
+  const m = await marca(db);
+  await db.oficioImpi.create({ data: { expedienteId: m.id, numero: "20279001", descripcion: "CITA" } });
+  simular(m.numeroExpediente!, { ficha: recien(m.numeroExpediente!) });
+  const r = await sinc.sincronizarMarcanet({ db, modo: "PRUEBA", expedientes: [m] });
+  assert.equal(r.errores, 1);
+  assert.equal(await db.oficioImpi.count({ where: { expedienteId: m.id } }), 1);
+});
+
+for (const cambio of ["NUEVA", "CORRECCION"] as const)
+  test(`cambio de expediente (${cambio}): lo del anterior va a la papelera, lo del despacho se queda y el nuevo se lee`, async () => {
+    const { soltarExpedienteAnterior } = await import("../lib/cambio-expediente");
+    const m = await marca(db, { etapa: "ABANDONADA", etapaManual: true, fechaPresentacion: dia("2026-02-03"), marcanetSync: dia("2026-12-19") });
+    const e = { expedienteId: m.id }, k = cambio === "NUEVA" ? "1" : "2";
+    await db.oficioImpi.create({ data: { ...e, numero: `2027910${k}`, descripcion: "SE LE CITA ANTERIORIDAD" } });
+    await db.tramiteImpi.create({ data: { ...e, folio: "263041", anio: "2025", descripcion: "SOLICITUD DE REGISTRO" } });
+    const aviso = { ...e, tipo: "ANTERIORIDAD", fechaNotificacion: dia("2026-02-03"), fechaLimite: dia("2026-04-03") };
+    await db.notificacion.create({ data: { ...aviso, numeroOficio: `2027910${k}` } }); // abierto, del anterior
+    await db.notificacion.create({ data: { ...aviso, numeroOficio: `2027920${k}`, estado: "CONTESTADA" } });
+    await db.notificacion.create({ data: aviso }); // capturado a mano
+    await db.servicio.create({ data: { ...e, tipo: "REGISTRO", costo: 3900, pagado: 3900 } });
+    await db.notaMarca.create({ data: { ...e, texto: "nota" } as never });
+    const nuevo = `375568${k}`;
+    await db.$transaction(async (tx) => { await tx.expediente.update({ where: { id: m.id }, data: { ...(await soltarExpedienteAnterior(tx, m, cambio, nuevo, "Prueba")), numeroExpediente: nuevo } }); });
+    simular(nuevo, { ficha: recien(nuevo).replace("</form>", "<label>Fecha de presentación</label><span>30/11/2026</span></form>") });
+    const r = await sinc.sincronizarMarcanet({ db, modo: "PRUEBA", expedientes: [await db.expediente.findUniqueOrThrow({ where: { id: m.id } })] });
+    assert.equal(r.errores, 0);
+    const x = await db.expediente.findUniqueOrThrow({ where: { id: m.id }, include: { oficiosImpi: true, tramitesImpi: true, notificaciones: true, servicios: true, notasMarca: true, eventos: true } });
+    assert.deepEqual([x.oficiosImpi.length, x.tramitesImpi.map((t) => t.folio), x.notificaciones.length, x.servicios[0].pagado, x.notasMarca.length], [0, ["499750"], 2, 3900, 1]);
+    assert.ok(x.marcanetSync && !x.marcanetError);
+    assert.deepEqual([x.etapa, x.etapaManual, x.fechaPresentacion!.toISOString().slice(0, 10)], cambio === "NUEVA" ? ["EN_TRAMITE", false, "2026-11-30"] : ["ABANDONADA", true, "2026-02-03"]);
+    assert.ok(x.eventos.some((v) => v.titulo.includes(m.numeroExpediente!) && v.detalle!.includes("Abandonada")));
+    const p = await db.papelera.findFirstOrThrow({ where: { tipo: "EXPEDIENTE_ANTERIOR" }, orderBy: { creado: "desc" } });
+    assert.deepEqual(JSON.parse(p.resumen), { OficioImpi: 1, TramiteImpi: 1, Notificacion: 1 });
+  });

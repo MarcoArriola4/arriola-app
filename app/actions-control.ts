@@ -27,6 +27,8 @@ export async function yaLoPresente(servicioId: string, numero?: string | null): 
       if (!numeroValido(n)) throw new Error("El número de expediente lleva solo números (de 5 a 8)");
       const otra = await db.expediente.findUnique({ where: { numeroExpediente: n }, select: { denominacion: true } });
       if (otra) throw new Error(`Ese expediente ya lo tiene la marca «${otra.denominacion}». Si son la misma, únelas desde «Editar datos».`);
+      // Cambiar un número que ya se tenía se hace en la ficha: ahí se aparta lo del expediente anterior
+      if (serv.expediente.numeroExpediente) throw new Error(`Esta marca ya tiene el expediente ${serv.expediente.numeroExpediente}. Para cambiarlo usa «Editar datos del expediente» en su ficha.`);
       const pasa = !serv.expediente.etapaManual && serv.expediente.etapa === "POR_PRESENTAR";
       await db.expediente.update({ where: { id: serv.expediente.id }, data: { numeroExpediente: n, ...(pasa && { etapa: "EN_TRAMITE" }) } });
       await vincularPorNumero(db, n, serv.expediente.id, s.nombre);

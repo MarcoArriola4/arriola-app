@@ -76,21 +76,44 @@ export function EditarExpediente({ e, etapas, tipos }: { e: Datos; etapas: Recor
   const [abierto, setAbierto] = useState(false);
   const [resultado, setResultado] = useState<ResultadoEdicion | null>(null);
   const [uniendo, setUniendo] = useState(false);
+  const router = useRouter();
+  const [aviso, setAviso] = useState<string | null>(null);
+  const [guardando, setGuardando] = useState(false);
   if (!abierto) {
     return (
-      <button onClick={() => setAbierto(true)} className="btn w-full justify-center"><Pencil size={14} /> Editar datos del expediente</button>
+      <div className="space-y-2">
+        <button onClick={() => { setAviso(null); setResultado(null); setAbierto(true); }} className="btn w-full justify-center"><Pencil size={14} /> Editar datos del expediente</button>
+        {aviso && <p role="status" className="text-xs text-neutral-600">{aviso}</p>}
+      </div>
     );
   }
+  const guardar = async (f: FormData) => {
+    setGuardando(true);
+    try {
+      const r = await actualizarExpediente(f);
+      setResultado(r);
+      if (!r.ok) return;
+      setAbierto(false);
+      router.refresh();
+      if (r.revisar) {
+        setAviso("Guardado. Consultando el expediente nuevo en MARCanet…");
+        const m = await actualizarDesdeMarcanet(e.id);
+        setAviso(m.ok ? `Expediente nuevo guardado y leído de MARCanet.` : `Expediente nuevo guardado. ${m.mensaje}`);
+        router.refresh();
+      }
+    } finally { setGuardando(false); }
+  };
+  const elegir = (form: HTMLFormElement, cambio: "NUEVA" | "CORRECCION") => { const f = new FormData(form); f.set("cambioExpediente", cambio); void guardar(f); };
   return (
     <form
-      action={async (f) => {
-        const r = await actualizarExpediente(f);
-        setResultado(r);
-        if (r.ok) setAbierto(false);
+      onSubmit={(ev) => {
+        // (sin «action»: así no se borra lo escrito cuando hay que contestar una pregunta)
+        ev.preventDefault();
+        void guardar(new FormData(ev.currentTarget));
       }}
       className="card space-y-3 p-4"
     >
-      {resultado && !resultado.ok && (
+      {resultado && !resultado.ok && resultado.mensaje && (
         <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
           <p className="font-medium">{resultado.mensaje}</p>
           {resultado.conflicto && (
@@ -132,7 +155,16 @@ export function EditarExpediente({ e, etapas, tipos }: { e: Datos; etapas: Recor
         <L t="Concesión"><input type="date" name="fechaConcesion" defaultValue={e.fechaConcesion} className="input" /></L>
       </div>
       <L t="Notas"><textarea name="notas" defaultValue={e.notas} rows={3} className="input" /></L>
-      <button className="btn-primario">Guardar cambios</button>
+      {resultado?.cambioDe ? (
+        <div role="alert" className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          <p className="font-medium">Cambiaste el número de expediente (antes: {resultado.cambioDe}). ¿Qué pasó?</p>
+          <button type="button" onClick={(ev) => elegir(ev.currentTarget.form!, "NUEVA")} disabled={guardando} className="btn-primario w-full justify-center">Es una solicitud nueva; el anterior ya no va</button>
+          <p className="text-xs">Empieza «En trámite» y con los datos del expediente nuevo.</p>
+          <button type="button" onClick={(ev) => elegir(ev.currentTarget.form!, "CORRECCION")} disabled={guardando} className="btn w-full justify-center">Solo corregí un número mal escrito</button>
+          <p className="text-xs">Conserva el estatus y las fechas que ya tiene.</p>
+          <p className="text-xs">En los dos casos, los oficios del número anterior van a la papelera. Cobros, notas e historial se quedan.</p>
+        </div>
+      ) : <button disabled={guardando} className="btn-primario">{guardando ? "Guardando…" : "Guardar cambios"}</button>}
     </form>
   );
 }
@@ -296,6 +328,7 @@ export function EditarCliente({ c }: { c: ClienteEditable }) {
 }
 
 export function BotonMarcanet({ expedienteId }: { expedienteId: string }) {
+  const router = useRouter();
   const [estado, setEstado] = useState<{ cargando: boolean; mensaje?: string; ok?: boolean }>({ cargando: false });
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
@@ -305,6 +338,7 @@ export function BotonMarcanet({ expedienteId }: { expedienteId: string }) {
           setEstado({ cargando: true });
           const r = await actualizarDesdeMarcanet(expedienteId);
           setEstado({ cargando: false, mensaje: r.mensaje, ok: r.ok });
+          router.refresh();
         }}
         className="btn px-2.5 py-1 text-xs"
       >

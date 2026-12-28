@@ -12,7 +12,7 @@ export type Raiz = { modelo: Prisma.ModelName; ids: (string | Date)[] };
 
 export const TIPOS_PAPELERA: Record<string, string> = {
   CLIENTE: "Cliente", MARCA: "Marca", CONTACTO: "Contacto", CARGA: "Carga de contactos", LLAMADA: "Registro de llamada", OFICIO: "Notificación",
-  COBRO: "Cobro", NOTA: "Nota", AUDITORIA: "Auditoría", NO_CONTRATADA: "Marca no contratada", UNION: "Registro unido a otro", IMPORTACION: "Reemplazado al importar Excel",
+  EXPEDIENTE_ANTERIOR: "Expediente anterior", COBRO: "Cobro", NOTA: "Nota", AUDITORIA: "Auditoría", NO_CONTRATADA: "Marca no contratada", UNION: "Registro unido a otro", IMPORTACION: "Reemplazado al importar Excel",
   USUARIO: "Usuario", VENDEDORA: "Vendedora", INHABIL: "Día inhábil", PERSONAL: "Nota personal",
 };
 
