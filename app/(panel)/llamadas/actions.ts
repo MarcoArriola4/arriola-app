@@ -171,7 +171,7 @@ export type DatosContacto = {
 export async function editarContacto(id: string, d: DatosContacto): Promise<Resultado> {
   return intentar(async () => {
     await requerirAdmin();
-    const l = await db.lead.findUnique({ where: { id }, select: { asignadoEl: true } });
+    const l = await db.lead.findUnique({ where: { id }, select: { asignadoEl: true, vendedoraId: true } });
     if (!l) throw new Error("Ese contacto ya no existe");
     const t = (s: string) => s.replace(/\s+/g, " ").trim() || null;
     const nombre = t(d.nombre);
@@ -184,6 +184,7 @@ export async function editarContacto(id: string, d: DatosContacto): Promise<Resu
         nombre, telefono: t(d.telefono) ?? "", marca: t(d.marca), expediente: t(d.expediente), email: t(d.email), estatus: t(d.estatus),
         observaciones: d.observaciones.trim() || null, nota: t(d.nota), vendedoraId: d.vendedoraId,
         asignadoEl: new Date(rangoDia(d.dia).inicio.getTime() + 9 * 3600 * 1000),
+        ...((d.vendedoraId !== l.vendedoraId || d.dia !== diaMx(l.asignadoEl)) && { ocultoEl: null }), // asignado de nuevo: vuelve a verse
       },
     });
     refrescar();

@@ -65,7 +65,7 @@ export default async function Seguimiento({ searchParams }: { searchParams: Prom
               <div className="min-w-0">
                 <p className="flex flex-wrap items-center gap-1.5 text-xs"><span className={`rounded-full px-2 py-0.5 font-medium ${e.cls}`}>{txtResultado(l.estado, l.canal)}</span>{at && <span className="font-semibold text-red-700">{at.porFecha ? `Tocaba el ${fmtMx(at.desde)}` : `Sin próxima fecha · ${-diasRestantes(l.ultimaLlamada ?? l.asignadoEl)} días`}</span>}{!at && l.volverLlamar && <span className="text-neutral-600">Próximo: {fmtMx(l.volverLlamar)}</span>}</p>
                 {l.comentario && <p className="mt-0.5 line-clamp-2 text-xs text-neutral-700">“{l.comentario}”</p>}
-                <p className="text-[11px] text-neutral-400">{l.vendedora.nombre} · {l.ultimaLlamada ? `último contacto ${fmtFecha(l.ultimaLlamada)}` : "sin contacto"}</p>
+                <p className="text-[11px] text-neutral-400">{l.vendedora.nombre}{l.ocultoEl && <b className="font-semibold text-neutral-600"> (lo ocultó de su lista)</b>} · {l.ultimaLlamada ? `último contacto ${fmtFecha(l.ultimaLlamada)}` : "sin contacto"}</p>
               </div>
               <div className="flex gap-2">{t.length >= 8 && <a href={`tel:${t}`} className="btn min-h-10" aria-label={`Llamar a ${l.nombre}`}><Phone size={14} aria-hidden /></a>}{w && <a href={w} target="_blank" rel="noreferrer" className="btn min-h-10" aria-label={`WhatsApp a ${l.nombre}`}><MessageCircle size={14} aria-hidden /></a>}</div>
             </li>

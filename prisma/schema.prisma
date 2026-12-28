@@ -375,6 +375,7 @@ model Lead {
   intentos      Int              @default(0)
   propio        Boolean          @default(false) // lo agregó la vendedora (no se lo asignó el gerente)
   cargaId       String? // carga (Excel o pegado) con la que llegó: permite deshacerla completa
+  ocultoEl      DateTime? // la vendedora lo quitó de su lista (null = visible); no borra nada
   carga         CargaContactos?  @relation(fields: [cargaId], references: [id], onDelete: SetNull)
   canal         String? // por dónde fue el último contacto: LLAMADA | WHATSAPP
   contestoPor   String? // por dónde contestó/respondió (último registro en que contestó): LLAMADA | WHATSAPP

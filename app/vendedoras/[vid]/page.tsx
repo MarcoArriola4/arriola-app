@@ -8,7 +8,7 @@ import { conteoOficial } from "@/lib/ventas-vendedoras";
 import { atraso, esCotizacion, esInteres } from "@/lib/seguimiento";
 import { Impulso } from "@/components/impulso";
 import { salirVendedora } from "../actions";
-import { AgregarContacto, Avisos, ListaNotas, MisVentas, NuevaNota, ReportarVenta, TarjetaLead, type LeadVista, type NotaVista, type VentaPropia } from "../componentes";
+import { AgregarContacto, Avisos, GrupoContactos, ListaNotas, MisVentas, NuevaNota, ReportarVenta, TarjetaLead, type LeadVista, type NotaVista, type VentaPropia } from "../componentes";
 
 export const metadata = { title: "Panel Vendedoras" };
 export const dynamic = "force-dynamic";
@@ -44,15 +44,17 @@ export default async function PanelVendedoras({ params, searchParams }: { params
   const ahora = new Date();
   const { inicio, fin } = rangoDia(diaMx(ahora));
   const mias = { vendedoraId: v.id };
+  const visibles = { ...mias, ocultoEl: null }; // sin los que quitó de su lista
 
-  const [asignadosHoy, llamadasHoy, abiertos, proximos, ventasEnRevision, notasPendientes, cfg] = await Promise.all([
+  const [asignadosHoy, llamadasHoy, abiertos, proximos, ventasEnRevision, notasPendientes, cfg, ocultos] = await Promise.all([
     db.lead.findMany({ where: { ...mias, asignadoEl: { gte: inicio, lt: fin } }, orderBy: EN_ORDEN }),
     db.llamada.findMany({ where: { ...mias, fecha: { gte: inicio, lt: fin } }, select: { contesto: true, cotizacion: true, interes: true, resultado: true, leadId: true, canal: true } }),
-    db.lead.findMany({ where: { ...mias, estado: ABIERTOS }, orderBy: [{ asignadoEl: "asc" }, ...EN_ORDEN] }),
-    db.lead.findMany({ where: { ...mias, estado: ABIERTOS, volverLlamar: { gt: ahora } }, orderBy: { volverLlamar: "asc" } }),
+    db.lead.findMany({ where: { ...visibles, estado: ABIERTOS }, orderBy: [{ asignadoEl: "asc" }, ...EN_ORDEN] }),
+    db.lead.findMany({ where: { ...visibles, estado: ABIERTOS, volverLlamar: { gt: ahora } }, orderBy: { volverLlamar: "asc" } }),
     db.ventaVendedora.count({ where: { ...mias, estado: { in: ["PENDIENTE", "APROBANDO"] } } }),
     db.notaVendedora.findMany({ where: { ...mias, hecha: false }, orderBy: [{ recordarEl: { sort: "asc", nulls: "last" } }, { creado: "desc" }] }),
     db.configuracion.findUnique({ where: { id: "main" }, select: { diasSeguimientoVendedoras: true } }),
+    db.lead.count({ where: { ...mias, ocultoEl: { not: null } } }),
   ]);
   // Orden de su panel: atrasados, interesados, cotizaciones sin respuesta y contactos de hoy. Cada contacto sale una sola vez.
   const dias = cfg?.diasSeguimientoVendedoras ?? 3;
@@ -75,10 +77,10 @@ export default async function PanelVendedoras({ params, searchParams }: { params
 
   if (ver === "hoy") {
     lista = [
-      { titulo: "Atrasados", ayuda: "Salen al registrar un resultado, poner otra fecha o cerrarlos", leads: vencidos },
+      { titulo: "Atrasados", ayuda: "Salen al registrar un resultado, poner otra fecha, cerrarlos, ocultarlos o eliminarlos", leads: vencidos },
       { titulo: "Interesados", ayuda: "Ya mostraron interés", leads: interesados },
       { titulo: "Cotizaciones sin respuesta", ayuda: "Las que llevan más tiempo esperando, primero", leads: cotizaciones },
-      { titulo: "Contactos de hoy", ayuda: "Llámalos de arriba hacia abajo; cada uno se queda en su lugar", leads: asignadosHoy.filter((l) => !atrasos.has(l.id) && !esInteres(l) && !esCotizacion(l)), numerada: true },
+      { titulo: "Contactos de hoy", ayuda: "Llámalos de arriba hacia abajo; cada uno se queda en su lugar", leads: asignadosHoy.filter((l) => !l.ocultoEl && !atrasos.has(l.id) && !esInteres(l) && !esCotizacion(l)), numerada: true },
       { titulo: "Sin llamar de días anteriores", leads: sinLlamar, plegada: true },
       { titulo: "No contestaron, sin próxima fecha", leads: sinContestar, plegada: true },
     ];
@@ -86,13 +88,15 @@ export default async function PanelVendedoras({ params, searchParams }: { params
     lista = [{ titulo: "Próximos recordatorios", ayuda: "Ordenados por fecha", leads: proximos }];
   } else if (ver === "seguimiento") {
     const [seguimiento, esperando] = await Promise.all([
-      db.lead.findMany({ where: { ...mias, estado: { in: ["CONTESTO", "COTIZACION", "VOLVER"] } }, orderBy: { ultimaLlamada: "desc" } }),
-      db.lead.findMany({ where: { ...mias, estado: "NO_CONTESTO", canal: "WHATSAPP" }, orderBy: { ultimaLlamada: "desc" }, take: 200 }),
+      db.lead.findMany({ where: { ...visibles, estado: { in: ["CONTESTO", "COTIZACION", "VOLVER"] } }, orderBy: { ultimaLlamada: "desc" } }),
+      db.lead.findMany({ where: { ...visibles, estado: "NO_CONTESTO", canal: "WHATSAPP" }, orderBy: { ultimaLlamada: "desc" }, take: 200 }),
     ]);
     lista = [
       { titulo: "En seguimiento", ayuda: "Interesados, con cotización o por volver a contactar", leads: seguimiento },
       { titulo: "WhatsApp enviado · esperando respuesta", ayuda: "Cuando te contesten, usa «Ya respondió el WhatsApp»", leads: esperando },
     ];
+  } else if (ver === "ocultos") {
+    lista = [{ titulo: "Ocultos", ayuda: "No se borraron. Puedes regresarlos a tu lista cuando quieras", leads: await db.lead.findMany({ where: { ...mias, ocultoEl: { not: null } }, orderBy: [{ ocultoEl: "desc" }, { id: "asc" }] }) }];
   } else if (ver === "historial") {
     // Historial completo con filtros: estado, búsqueda (nombre, expediente, teléfono, marca) y fechas
     const t = sp.q?.trim();
@@ -146,6 +150,7 @@ export default async function PanelVendedoras({ params, searchParams }: { params
 
   // En el celular cada tarjeta pesa: se muestran por partes (la lista de hoy va completa). «g» es el grupo que se amplió con «Mostrar más»
   const POR_PARTE = 30;
+  const todosLosIds = lista.map((g) => g.leads.map((l) => l.id));
   const totales = new Map(lista.map((g) => [g.titulo, g.leads.length]));
   lista = lista.map((g, i) => ({ ...g, leads: g.numerada ? g.leads : g.leads.slice(0, sp.g === String(i) ? Math.max(POR_PARTE, Number(sp.n) || 0) : g.plegada ? 0 : POR_PARTE) }));
   const urlMas = (i: number, n: number) => `${base}?${new URLSearchParams([...Object.entries(sp).filter(([k, x]) => x && k !== "n" && k !== "g"), ["g", String(i)], ["n", String(n)]] as [string, string][])}`;
@@ -163,7 +168,7 @@ export default async function PanelVendedoras({ params, searchParams }: { params
     return {
       id: l.id, nombre: l.nombre, telefono: l.telefono, email: l.email, nota: l.nota, estado: l.estado, cotizacion: l.cotizacion, comentario: l.comentario,
       marca: l.marca, expediente: l.expediente, estatus: l.estatus, observaciones: l.observaciones,
-      volverLlamar: l.volverLlamar?.toISOString() ?? null, ultimaLlamada: l.ultimaLlamada?.toISOString() ?? null, intentos: l.intentos, asignadoEl: l.asignadoEl.toISOString(), propio: l.propio,
+      volverLlamar: l.volverLlamar?.toISOString() ?? null, ultimaLlamada: l.ultimaLlamada?.toISOString() ?? null, intentos: l.intentos, asignadoEl: l.asignadoEl.toISOString(), propio: l.propio, oculto: !!l.ocultoEl,
       canal: l.canal, contestoPor: l.contestoPor,
       registros: registros.filter((r) => r.leadId === l.id).map((r) => ({
         id: r.id, fecha: r.fecha.toISOString(), canal: r.canal, resultado: r.resultado, comentario: r.comentario, cotizacion: r.cotizacion, interes: r.interes,
@@ -178,10 +183,11 @@ export default async function PanelVendedoras({ params, searchParams }: { params
   const meta = Math.max(asignadosHoy.length, CONTACTOS_POR_DIA);
   const pct = Math.min(100, Math.round((llamadosHoy / meta) * 100));
   const tabs = [
-    { id: "hoy", txt: "Hoy", n: vencidos.length + asignadosHoy.filter((l) => l.estado === "PENDIENTE").length },
+    { id: "hoy", txt: "Hoy", n: vencidos.length + asignadosHoy.filter((l) => l.estado === "PENDIENTE" && !l.ocultoEl).length },
     { id: "recordatorios", txt: "Recordatorios", n: proximos.length },
     { id: "seguimiento", txt: "Seguimiento" },
     { id: "historial", txt: "Historial" },
+    { id: "ocultos", txt: "Ocultos", n: ocultos },
     { id: "notas", txt: "Mis notas", n: notasPendientes.length },
     { id: "ventas", txt: "Mis ventas", n: ventasEnRevision },
   ];
@@ -360,18 +366,14 @@ export default async function PanelVendedoras({ params, searchParams }: { params
           if (ver === "hoy" && !total && !g.numerada) return null;
           if (g.plegada && !g.leads.length) return <Link key={g.titulo} href={urlMas(i, POR_PARTE)} scroll={false} className="mt-4 flex min-h-12 items-center justify-between gap-3 border-b border-linea px-1 text-sm font-medium text-neutral-700"><span>{g.titulo}</span><span className="cifra text-neutral-500">{total} · Ver</span></Link>;
           return (
-            <section key={g.titulo} className="mt-7">
-              <div className="mb-2.5 px-1">
-                <h2 className={`text-lg font-semibold ${g.titulo === "Atrasados" ? "text-red-700" : ""}`}>{g.titulo} <span className="cifra font-normal opacity-60">{total}</span></h2>
-                {g.ayuda && <p className="text-xs text-neutral-500">{g.ayuda}</p>}
-              </div>
+            <GrupoContactos key={`${ver}-${g.titulo}`} titulo={g.titulo} total={total} ayuda={g.ayuda} rojo={g.titulo === "Atrasados"} ids={todosLosIds[i]} ocultos={ver === "ocultos"}>
               {total === 0 ? <p className="card px-4 py-6 text-center text-sm text-neutral-500"><PhoneCall size={16} className="mx-auto mb-1 text-neutral-300" aria-hidden />Nada aquí por ahora.</p> : (
                 <ul className="space-y-3">
                   {g.leads.map((l, k) => <TarjetaLead key={l.id} l={vista(l)} atraso={textoAtraso(l)} numero={g.numerada ? k + 1 : undefined} siguiente={g.numerada && l.id === g.leads.find((x) => x.estado === "PENDIENTE")?.id} />)}
                 </ul>
               )}
               {g.leads.length < total && <Link href={urlMas(i, g.leads.length + POR_PARTE)} scroll={false} className="btn mt-3 min-h-11 w-full justify-center">Mostrar más ({total - g.leads.length} restantes)</Link>}
-            </section>
+            </GrupoContactos>
           );
         })}
       </main>

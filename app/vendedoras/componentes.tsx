@@ -1,16 +1,17 @@
 "use client";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, useTransition } from "react";
-import { Bell, CalendarClock, Check, CircleDollarSign, History, MessageCircle, NotebookPen, Pencil, Phone, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { createContext, useContext, useEffect, useState, useTransition } from "react";
+import { Bell, CalendarClock, Check, CircleDollarSign, Eye, EyeOff, History, MessageCircle, NotebookPen, Pencil, Phone, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import { ChipCanal, FormRegistro, ListaRegistros, RESULTADOS_UI, enDias, fmt, txtRes, type RegistroVista } from "@/components/registros-contacto";
+import { Aviso, useAccion } from "@/components/accion";
 import { CamposVenta, SERVICIOS, aFormData, type DatosVenta } from "@/components/campos-venta";
 import { digitosTel, enlaceWhats } from "@/lib/telefono";
-import { agregarContactoPropio, borrarNota, crearNota, editarNota, editarRegistro, editarVenta, guardarObservaciones, marcarNota, ponerFecha, registrarLlamada, registrarVenta } from "./actions";
+import { agregarContactoPropio, borrarNota, crearNota, editarNota, editarRegistro, editarVenta, eliminarContactos, guardarObservaciones, marcarNota, ocultarContactos, ponerFecha, registrarLlamada, registrarVenta } from "./actions";
 
 export type LeadVista = {
   id: string; nombre: string; telefono: string; email: string | null; nota: string | null; estado: string; cotizacion: boolean;
   marca: string | null; expediente: string | null; estatus: string | null; observaciones: string | null;
-  comentario: string | null; volverLlamar: string | null; ultimaLlamada: string | null; intentos: number; asignadoEl: string; propio: boolean;
+  comentario: string | null; volverLlamar: string | null; ultimaLlamada: string | null; intentos: number; asignadoEl: string; propio: boolean; oculto: boolean;
   canal: string | null; contestoPor: string | null; registros: RegistroVista[];
   venta: { estado: string; motivo: string | null } | null;
 };
@@ -23,9 +24,57 @@ const ESTADOS_VENTA: Record<string, { txt: string; cls: string }> = {
 };
 const CERRADOS_UI = ["VENDIDO", "NO_INTERESA", "SIN_CONTACTO"];
 
+type Seleccion = { activa: boolean; marcados: Set<string>; marcar: (id: string) => void; ocupado: boolean; ocultar: (ids: string[], ocultar: boolean) => void; eliminar: (ids: string[], nombre?: string) => void };
+const ContextoSeleccion = createContext<Seleccion | null>(null);
+
+/** Un apartado de la lista: permite ocultar o eliminar contactos, de uno en uno o varios a la vez. `ids`: todos los del apartado, también los que aún no se muestran. */
+export function GrupoContactos({ titulo, total, ayuda, rojo, ids, ocultos, children }: { titulo: string; total: number; ayuda?: string; rojo?: boolean; ids: string[]; ocultos?: boolean; children: React.ReactNode }) {
+  const [activa, setActiva] = useState(false);
+  const [elegidos, setElegidos] = useState<Set<string>>(new Set());
+  const { pendiente, aviso, setAviso, correr } = useAccion();
+  const marcados = new Set(ids.filter((id) => elegidos.has(id))); // los que ya salieron de la lista no cuentan
+  const n = marcados.size;
+  const cerrar = () => { setActiva(false); setElegidos(new Set()); };
+  const ocultar = (x: string[], si: boolean) => correr(() => ocultarContactos(x, si), cerrar);
+  const eliminar = (x: string[], nombre?: string) => {
+    if (confirm(`¿Eliminar ${nombre ?? `${x.length} ${x.length === 1 ? "contacto" : "contactos"}`} con sus registros?\n\nYa no podrás verlo en tu panel; solo el administrador puede recuperarlo. Si solo quieres quitarlo de tu lista, usa «Ocultar».`)) correr(() => eliminarContactos(x), cerrar);
+  };
+  return (
+    <ContextoSeleccion.Provider value={{ activa, marcados, ocupado: pendiente, ocultar, eliminar, marcar: (id) => setElegidos((s) => { const c = new Set(s); if (!c.delete(id)) c.add(id); return c; }) }}>
+      <section className="mt-7">
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 px-1">
+          <div className="min-w-0">
+            <h2 className={`text-lg font-semibold ${rojo ? "text-red-700" : ""}`}>{titulo} <span className="cifra font-normal opacity-60">{total}</span></h2>
+            {ayuda && <p className="text-xs text-neutral-500">{ayuda}</p>}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {!activa && <Aviso aviso={aviso} />}
+            {total > 0 && <button type="button" onClick={() => { setAviso(null); if (activa) cerrar(); else setActiva(true); }} className="btn min-h-10">{activa ? "Cancelar" : "Seleccionar varios"}</button>}
+          </div>
+        </div>
+        {children}
+        {activa && (
+          <div role="region" aria-label="Contactos seleccionados" className="sticky bottom-3 z-20 mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-linea bg-white p-3 shadow-flotante">
+            <span className="cifra text-sm font-semibold">{n} {n === 1 ? "seleccionado" : "seleccionados"}</span>
+            <button type="button" className="min-h-10 px-1 text-sm font-medium text-marca-oscuro underline" onClick={() => setElegidos(n === ids.length ? new Set() : new Set(ids))}>{n === ids.length ? "Quitar selección" : `Seleccionar los ${ids.length}`}</button>
+            <span className="flex flex-wrap gap-2 sm:ml-auto">
+              <button type="button" disabled={!n || pendiente} onClick={() => ocultar([...marcados], !ocultos)} className="btn min-h-11">{ocultos ? <><Eye size={15} aria-hidden /> Regresar a mi lista</> : <><EyeOff size={15} aria-hidden /> Ocultar</>}</button>
+              <button type="button" disabled={!n || pendiente} onClick={() => eliminar([...marcados])} className="btn min-h-11 text-red-700"><Trash2 size={15} aria-hidden /> Eliminar</button>
+              <button type="button" onClick={cerrar} className="btn min-h-11">Cancelar</button>
+            </span>
+            <Aviso aviso={aviso} />
+          </div>
+        )}
+      </section>
+    </ContextoSeleccion.Provider>
+  );
+}
+
 /** Tarjeta de un contacto. `numero`: su lugar fijo en la lista del día; `siguiente`: el próximo por llamar. */
 export function TarjetaLead({ l, numero, siguiente, atraso }: { l: LeadVista; numero?: number; siguiente?: boolean; atraso?: string }) {
   const [abierto, setAbierto] = useState<"" | "nuevo" | "whats" | "historial" | "fecha">("");
+  const sel = useContext(ContextoSeleccion);
+  const marcado = !!sel?.activa && sel.marcados.has(l.id);
   const tel = digitosTel(l.telefono);
   const whats = enlaceWhats(l.telefono);
   const esperandoWhats = l.canal === "WHATSAPP" && !l.contestoPor && !CERRADOS_UI.includes(l.estado);
@@ -34,7 +83,12 @@ export function TarjetaLead({ l, numero, siguiente, atraso }: { l: LeadVista; nu
   const trabajado = numero != null && l.estado !== "PENDIENTE";
 
   return (
-    <li className={`card overflow-hidden ${siguiente ? "border-marca ring-2 ring-marca/40" : atraso ? "border-red-300 ring-1 ring-red-200" : vencido ? "border-amber-300 ring-1 ring-amber-200" : ""} ${trabajado && abierto === "" ? "opacity-70" : ""}`}>
+    <li className={`card overflow-hidden ${marcado ? "border-carbon ring-2 ring-carbon/30" : siguiente ? "border-marca ring-2 ring-marca/40" : atraso ? "border-red-300 ring-1 ring-red-200" : vencido ? "border-amber-300 ring-1 ring-amber-200" : ""} ${trabajado && abierto === "" ? "opacity-70" : ""}`}>
+      {sel?.activa && (
+        <label className="flex min-h-11 cursor-pointer items-center gap-3 border-b border-linea bg-black/[0.02] px-4 text-sm font-medium">
+          <input type="checkbox" checked={marcado} onChange={() => sel.marcar(l.id)} className="h-5 w-5 accent-carbon" aria-label={`Seleccionar a ${l.nombre}`} /> {marcado ? "Seleccionado" : "Seleccionar"}
+        </label>
+      )}
       <div className="flex flex-wrap items-start gap-x-3 gap-y-2 px-4 py-3">
         {numero != null && (
           <span className={`cifra flex h-8 min-w-8 shrink-0 items-center justify-center rounded-full px-1.5 text-sm font-semibold ${trabajado ? "bg-marca-claro text-marca-oscuro" : siguiente ? "bg-marca text-white" : "bg-black/[0.06] text-neutral-600"}`} aria-label={`Contacto número ${numero}`}>
@@ -58,6 +112,7 @@ export function TarjetaLead({ l, numero, siguiente, atraso }: { l: LeadVista; nu
           <p className="mt-1 flex flex-wrap gap-x-3 text-[11px] text-neutral-400">
             {l.ultimaLlamada && <span>Último contacto: {fmt(l.ultimaLlamada)} · {l.intentos} {l.intentos === 1 ? "registro" : "registros"}</span>}
             {l.propio && <span>Contacto propio</span>}
+            {l.oculto && <span className="font-medium text-neutral-600">Oculto de tu lista</span>}
           </p>
         </div>
         <div className="flex flex-col items-end gap-1.5">
@@ -95,6 +150,12 @@ export function TarjetaLead({ l, numero, siguiente, atraso }: { l: LeadVista; nu
             <button onClick={() => setAbierto(abierto === "whats" ? "" : "whats")} className="btn min-h-10 border-emerald-300 text-emerald-800">
               <MessageCircle size={15} aria-hidden /> {abierto === "whats" ? "Cerrar" : "Ya respondió el WhatsApp"}
             </button>
+          )}
+          {sel && !sel.activa && (
+            <>
+              <button type="button" disabled={sel.ocupado} onClick={() => sel.ocultar([l.id], !l.oculto)} className="btn min-h-10">{l.oculto ? <><Eye size={15} aria-hidden /> Regresar a mi lista</> : <><EyeOff size={15} aria-hidden /> Ocultar</>}</button>
+              {!l.venta && <button type="button" disabled={sel.ocupado} onClick={() => sel.eliminar([l.id], l.nombre)} className="btn min-h-10 text-red-700"><Trash2 size={15} aria-hidden /> Eliminar</button>}
+            </>
           )}
         </span>
       </div>

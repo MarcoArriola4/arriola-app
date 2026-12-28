@@ -64,6 +64,7 @@ export async function registrarLlamada(form: FormData): Promise<Resultado> {
           volverLlamar: d.volverLlamar ?? (lead.volverLlamar && lead.volverLlamar > ahora && !CERRADOS.includes(d.resultado) ? lead.volverLlamar : null),
           ultimaLlamada: ahora,
           intentos: { increment: conWhats ? 2 : 1 },
+          ocultoEl: null, // si lo vuelve a trabajar, regresa a su lista
         },
       }),
     ]);
@@ -101,11 +102,54 @@ export async function ponerFecha(leadId: string, cuando: string): Promise<Result
     const fecha = fechaHoraLocalMx(cuando);
     if (!fecha) throw new Error("Elige la fecha y la hora");
     if (fecha <= new Date()) throw new Error("Elige una fecha que todavía no pase");
-    const r = await db.lead.updateMany({ where: { id: leadId, vendedoraId: v.id, estado: { notIn: CERRADOS } }, data: { volverLlamar: fecha } });
+    const r = await db.lead.updateMany({ where: { id: leadId, vendedoraId: v.id, estado: { notIn: CERRADOS } }, data: { volverLlamar: fecha, ocultoEl: null } });
     if (!r.count) throw new Error("Este contacto ya no está en tu lista. Recarga la página.");
     revalidatePath("/vendedoras", "layout");
     revalidatePath("/llamadas");
   }, () => "Fecha guardada");
+}
+
+const refrescarContactos = () => {
+  revalidatePath("/vendedoras", "layout");
+  revalidatePath("/llamadas");
+  revalidatePath("/comercial", "layout");
+};
+const idsDe = (ids: unknown) => {
+  const l = Array.isArray(ids) ? [...new Set(ids.filter((x): x is string => typeof x === "string"))] : [];
+  if (!l.length) throw new Error("Selecciona al menos un contacto");
+  return l;
+};
+const cuantos = (n: number) => `${n} ${n === 1 ? "contacto" : "contactos"}`;
+
+/** Ocultar contactos de su lista, o regresarlos. No borra nada: siguen en «Ocultos», en su historial y con el administrador. */
+export async function ocultarContactos(ids: string[], ocultar: boolean): Promise<Resultado<{ n: number }>> {
+  return intentar(async () => {
+    const v = await requerirVendedora();
+    const r = await db.lead.updateMany({ where: { id: { in: idsDe(ids) }, vendedoraId: v.id }, data: { ocultoEl: ocultar ? new Date() : null } });
+    if (!r.count) throw new Error("Ese contacto ya no está en tu lista. Recarga la página.");
+    refrescarContactos();
+    return { n: r.count };
+  }, (r) => (ocultar ? `${cuantos(r?.n ?? 0)} en «Ocultos»` : `${cuantos(r?.n ?? 0)} de regreso en tu lista`));
+}
+
+/** Eliminar contactos propios: van con sus registros a la papelera del administrador. Los que tienen una venta no se eliminan. */
+export async function eliminarContactos(ids: string[]): Promise<Resultado<{ n: number; conVenta: number }>> {
+  return intentar(async () => {
+    const v = await requerirVendedora();
+    const leads = await db.lead.findMany({
+      where: { id: { in: idsDe(ids) }, vendedoraId: v.id },
+      select: { id: true, nombre: true, _count: { select: { ventas: true } } },
+    });
+    if (!leads.length) throw new Error("Ese contacto ya no está en tu lista. Recarga la página.");
+    const libres = leads.filter((l) => !l._count.ventas);
+    const conVenta = leads.length - libres.length;
+    if (!libres.length) throw new Error("Tiene una venta registrada y no se puede eliminar. Puedes ocultarlo.");
+    await eliminar(db, [{ modelo: "Lead", ids: libres.map((l) => l.id) }], {
+      tipo: "CONTACTO", titulo: libres.length === 1 ? libres[0].nombre : `${libres.length} contactos de ${v.nombre}`, detalle: "Eliminado desde el panel de la vendedora", autor: v.nombre,
+    });
+    refrescarContactos();
+    return { n: libres.length, conVenta };
+  }, (r) => `${cuantos(r?.n ?? 0)} ${r?.n === 1 ? "eliminado" : "eliminados"}${r?.conVenta ? ` · ${cuantos(r.conVenta)} con venta no se ${r.conVenta === 1 ? "eliminó" : "eliminaron"}` : ""}`);
 }
 
 /** Agregar un contacto que consiguió la vendedora (queda para hoy). */
