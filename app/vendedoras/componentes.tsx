@@ -154,7 +154,7 @@ export function TarjetaLead({ l, numero, siguiente, atraso }: { l: LeadVista; nu
           {sel && !sel.activa && (
             <>
               <button type="button" disabled={sel.ocupado} onClick={() => sel.ocultar([l.id], !l.oculto)} className="btn min-h-10">{l.oculto ? <><Eye size={15} aria-hidden /> Regresar a mi lista</> : <><EyeOff size={15} aria-hidden /> Ocultar</>}</button>
-              {!l.venta && <button type="button" disabled={sel.ocupado} onClick={() => sel.eliminar([l.id], l.nombre)} className="btn min-h-10 text-red-700"><Trash2 size={15} aria-hidden /> Eliminar</button>}
+              {!l.venta && l.estado !== "VENDIDO" && <button type="button" disabled={sel.ocupado} onClick={() => sel.eliminar([l.id], l.nombre)} className="btn min-h-10 text-red-700"><Trash2 size={15} aria-hidden /> Eliminar</button>}
             </>
           )}
         </span>
@@ -193,7 +193,7 @@ export function TarjetaLead({ l, numero, siguiente, atraso }: { l: LeadVista; nu
 /** Próxima fecha para contactarlo (deja de estar atrasado). */
 function FormFecha({ id, actual, listo }: { id: string; actual: string | null; listo: () => void }) {
   const router = useRouter();
-  const [cuando, setCuando] = useState(actual && new Date(actual) > new Date() ? aLocalMx(actual) : enDias(1));
+  const [cuando, setCuando] = useState(actual && new Date(actual) > new Date() ? aLocalMx(actual) : ""); // empieza vacía: la pone la vendedora
   const [error, setError] = useState("");
   const [pendiente, iniciar] = useTransition();
   return (

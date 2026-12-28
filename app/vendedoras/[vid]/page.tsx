@@ -46,19 +46,18 @@ export default async function PanelVendedoras({ params, searchParams }: { params
   const mias = { vendedoraId: v.id };
   const visibles = { ...mias, ocultoEl: null }; // sin los que quitó de su lista
 
-  const [asignadosHoy, llamadasHoy, abiertos, proximos, ventasEnRevision, notasPendientes, cfg, ocultos] = await Promise.all([
+  const [asignadosHoy, llamadasHoy, abiertos, proximos, ventasEnRevision, notasPendientes, ocultos] = await Promise.all([
     db.lead.findMany({ where: { ...mias, asignadoEl: { gte: inicio, lt: fin } }, orderBy: EN_ORDEN }),
     db.llamada.findMany({ where: { ...mias, fecha: { gte: inicio, lt: fin } }, select: { contesto: true, cotizacion: true, interes: true, resultado: true, leadId: true, canal: true } }),
     db.lead.findMany({ where: { ...visibles, estado: ABIERTOS }, orderBy: [{ asignadoEl: "asc" }, ...EN_ORDEN] }),
     db.lead.findMany({ where: { ...visibles, estado: ABIERTOS, volverLlamar: { gt: ahora } }, orderBy: { volverLlamar: "asc" } }),
     db.ventaVendedora.count({ where: { ...mias, estado: { in: ["PENDIENTE", "APROBANDO"] } } }),
     db.notaVendedora.findMany({ where: { ...mias, hecha: false }, orderBy: [{ recordarEl: { sort: "asc", nulls: "last" } }, { creado: "desc" }] }),
-    db.configuracion.findUnique({ where: { id: "main" }, select: { diasSeguimientoVendedoras: true } }),
     db.lead.count({ where: { ...mias, ocultoEl: { not: null } } }),
   ]);
-  // Orden de su panel: atrasados, interesados, cotizaciones sin respuesta y contactos de hoy. Cada contacto sale una sola vez.
-  const dias = cfg?.diasSeguimientoVendedoras ?? 3;
-  const atrasos = new Map(abiertos.map((l) => [l.id, atraso(l, dias, ahora)] as const).filter(([, a]) => a));
+  // Orden de su panel: atrasados y contactos de hoy; lo demás va plegado para que no estorbe. Cada contacto sale una sola vez.
+  // Atrasado = ya pasó la fecha y hora que ella puso. Sin fecha no se le pone enfrente (el administrador sí los ve en su Seguimiento).
+  const atrasos = new Map(abiertos.map((l) => [l.id, atraso(l, 3, ahora)] as const).filter(([, a]) => a?.porFecha));
   const vencidos = abiertos.filter((l) => atrasos.has(l.id)).sort((a, b) => atrasos.get(a.id)!.desde.getTime() - atrasos.get(b.id)!.desde.getTime());
   const libres = abiertos.filter((l) => !atrasos.has(l.id));
   const recientes = (a: { ultimaLlamada: Date | null }, b: { ultimaLlamada: Date | null }) => (b.ultimaLlamada?.getTime() ?? 0) - (a.ultimaLlamada?.getTime() ?? 0);
@@ -66,7 +65,7 @@ export default async function PanelVendedoras({ params, searchParams }: { params
   const cotizaciones = libres.filter(esCotizacion).sort((a, b) => -recientes(a, b));
   const sinLlamar = libres.filter((l) => l.estado === "PENDIENTE" && l.asignadoEl < inicio);
   const sinContestar = libres.filter((l) => l.estado === "NO_CONTESTO" && !l.volverLlamar && l.asignadoEl < inicio);
-  const textoAtraso = (l: { id: string }) => { const a = atrasos.get(l.id); return a ? (a.porFecha ? `Atrasado: tocaba ${fmtMx(a.desde)}` : `Atrasado: más de ${dias} días sin próxima fecha`) : undefined; };
+  const textoAtraso = (l: { id: string }) => { const a = atrasos.get(l.id); return a ? `Atrasado: tocaba ${fmtMx(a.desde)}` : undefined; };
   const notasVencidas = notasPendientes.filter((n) => n.recordarEl && n.recordarEl <= ahora);
 
   type L = (typeof asignadosHoy)[number];
@@ -77,10 +76,10 @@ export default async function PanelVendedoras({ params, searchParams }: { params
 
   if (ver === "hoy") {
     lista = [
-      { titulo: "Atrasados", ayuda: "Salen al registrar un resultado, poner otra fecha, cerrarlos, ocultarlos o eliminarlos", leads: vencidos },
-      { titulo: "Interesados", ayuda: "Ya mostraron interés", leads: interesados },
-      { titulo: "Cotizaciones sin respuesta", ayuda: "Las que llevan más tiempo esperando, primero", leads: cotizaciones },
+      { titulo: "Atrasados", ayuda: "Ya pasó la fecha que les pusiste. Regístralos, cámbiales la fecha, ocúltalos o elimínalos", leads: vencidos },
       { titulo: "Contactos de hoy", ayuda: "Llámalos de arriba hacia abajo; cada uno se queda en su lugar", leads: asignadosHoy.filter((l) => !l.ocultoEl && !atrasos.has(l.id) && !esInteres(l) && !esCotizacion(l)), numerada: true },
+      { titulo: "Interesados", ayuda: "Ya mostraron interés", leads: interesados, plegada: true },
+      { titulo: "Cotizaciones sin respuesta", ayuda: "Las que llevan más tiempo esperando, primero", leads: cotizaciones, plegada: true },
       { titulo: "Sin llamar de días anteriores", leads: sinLlamar, plegada: true },
       { titulo: "No contestaron, sin próxima fecha", leads: sinContestar, plegada: true },
     ];

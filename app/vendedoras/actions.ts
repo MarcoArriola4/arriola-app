@@ -132,18 +132,18 @@ export async function ocultarContactos(ids: string[], ocultar: boolean): Promise
   }, (r) => (ocultar ? `${cuantos(r?.n ?? 0)} en «Ocultos»` : `${cuantos(r?.n ?? 0)} de regreso en tu lista`));
 }
 
-/** Eliminar contactos propios: van con sus registros a la papelera del administrador. Los que tienen una venta no se eliminan. */
+/** Eliminar contactos propios: van con sus registros a la papelera del administrador. Los vendidos o con una venta registrada no se eliminan: solo se ocultan. */
 export async function eliminarContactos(ids: string[]): Promise<Resultado<{ n: number; conVenta: number }>> {
   return intentar(async () => {
     const v = await requerirVendedora();
     const leads = await db.lead.findMany({
       where: { id: { in: idsDe(ids) }, vendedoraId: v.id },
-      select: { id: true, nombre: true, _count: { select: { ventas: true } } },
+      select: { id: true, nombre: true, estado: true, _count: { select: { ventas: true } } },
     });
     if (!leads.length) throw new Error("Ese contacto ya no está en tu lista. Recarga la página.");
-    const libres = leads.filter((l) => !l._count.ventas);
+    const libres = leads.filter((l) => !l._count.ventas && l.estado !== "VENDIDO");
     const conVenta = leads.length - libres.length;
-    if (!libres.length) throw new Error("Tiene una venta registrada y no se puede eliminar. Puedes ocultarlo.");
+    if (!libres.length) throw new Error("Ya se vendió: no se puede eliminar, solo ocultar.");
     await eliminar(db, [{ modelo: "Lead", ids: libres.map((l) => l.id) }], {
       tipo: "CONTACTO", titulo: libres.length === 1 ? libres[0].nombre : `${libres.length} contactos de ${v.nombre}`, detalle: "Eliminado desde el panel de la vendedora", autor: v.nombre,
     });

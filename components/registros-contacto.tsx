@@ -110,10 +110,6 @@ function preguntas(r: Ruta, wa: boolean): Pregunta[] {
   return ps;
 }
 
-/** Recordatorio sugerido al terminar el camino. */
-const recordatorioSugerido = (resultado: string) =>
-  resultado === "NO_CONTESTO" ? enDias(1, "12:00") : resultado === "COTIZACION" ? enDias(3) : resultado === "CONTESTO" ? enDias(1) : "";
-
 /**
  * Formulario de un registro como árbol de decisiones: Contestó / No contestó → ¿interesado? → ¿cotización? → ¿cómo queda?
  * `onGuardar` recibe el FormData con canal, resultado, comentario, cotizacion, interes y volverLlamar.
@@ -129,10 +125,8 @@ export function FormRegistro({ inicial, onGuardar, onListo, onCancelar, textoBot
   const [ruta, setRuta] = useState<Ruta>(rutaInicial);
   const [canal, setCanal] = useState(base.canal);
   const [comentario, setComentario] = useState(base.comentario);
-  const [volver, setVolverEstado] = useState(base.volver);
-  // Mientras no lo cambie a mano, el recordatorio se sugiere según lo que pasó
-  const [auto, setAuto] = useState(!base.volver);
-  const setVolver = (x: string) => { setAuto(false); setVolverEstado(x); };
+  // La próxima fecha empieza vacía: solo hay recordatorio si la persona pone fecha y hora
+  const [volver, setVolver] = useState(base.volver);
   const [error, setError] = useState("");
   const [pendiente, iniciar] = useTransition();
   const wa = canal === "WHATSAPP";
@@ -153,8 +147,6 @@ export function FormRegistro({ inicial, onGuardar, onListo, onCancelar, textoBot
     }
     (nueva as Record<string, unknown>)[k] = val;
     setRuta(nueva);
-    const r = resultadoDe(nueva, wa);
-    if (r && auto) setVolverEstado(recordatorioSugerido(r.resultado));
   };
   /** Regresa a una pregunta ya contestada (borra esa respuesta y las siguientes). */
   const regresar = (k: keyof Ruta) => {
@@ -259,7 +251,7 @@ export function FormRegistro({ inicial, onGuardar, onListo, onCancelar, textoBot
           </label>
           {!cerrado && (
             <div>
-              <span className="label">Recordatorio para volver a contactar</span>
+              <span className="label">Recordatorio para volver a contactar <span className="font-normal text-neutral-400">(opcional)</span></span>
               <div className="flex flex-wrap items-center gap-1.5">
                 <input type="datetime-local" value={volver} onChange={(e) => setVolver(e.target.value)} className="input min-h-10 w-auto" aria-label="Fecha y hora del recordatorio" />
                 {([["Mañana", 1], ["En 3 días", 3], ["En 1 semana", 7]] as const).map(([t, n]) => (
