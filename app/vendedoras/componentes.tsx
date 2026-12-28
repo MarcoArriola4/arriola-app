@@ -28,12 +28,12 @@ const CERRADOS_UI = ["VENDIDO", "NO_INTERESA", "SIN_CONTACTO"];
 type Seleccion = { activa: boolean; marcados: Set<string>; marcar: (id: string) => void; ocupado: boolean; ocultar: (ids: string[], ocultar: boolean) => void; eliminar: (ids: string[], nombre?: string) => void };
 const ContextoSeleccion = createContext<Seleccion | null>(null);
 
-/** Recuerda en este navegador si un apartado quedó abierto o cerrado. */
+/** Recuerda en este navegador, hasta la medianoche de México, si un apartado quedó abierto o cerrado. */
 function guardarApartado(ruta: string, titulo: string, abierto: boolean) {
   const actual = document.cookie.split("; ").find((c) => c.startsWith(`${COOKIE_APARTADOS}=`))?.slice(COOKIE_APARTADOS.length + 1) ?? "";
   const m = new Map(actual.split(".").filter(Boolean).map((x) => x.split(":") as [string, string]));
   m.set(claveApartado(titulo), abierto ? "1" : "0");
-  document.cookie = `${COOKIE_APARTADOS}=${[...m].map((x) => x.join(":")).join(".")}; path=${ruta}; max-age=${365 * 86400}; samesite=lax`;
+  document.cookie = `${COOKIE_APARTADOS}=${[...m].map((x) => x.join(":")).join(".")}; path=${ruta}; max-age=${86400 - Math.floor((Date.now() / 1000 - 6 * 3600) % 86400)}; samesite=lax`;
 }
 
 /** Un apartado de la lista, que se abre o se cierra: permite ocultar o eliminar contactos, de uno en uno o varios a la vez. `ids`: todos los del apartado, también los que aún no se muestran. */

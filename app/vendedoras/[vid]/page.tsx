@@ -57,7 +57,7 @@ export default async function PanelVendedoras({ params, searchParams }: { params
     db.notaVendedora.findMany({ where: { ...mias, hecha: false }, orderBy: [{ recordarEl: { sort: "asc", nulls: "last" } }, { creado: "desc" }] }),
     db.lead.count({ where: { ...mias, ocultoEl: { not: null } } }),
   ]);
-  // Orden de su panel: pendientes por llamar (ya llegó su fecha), contactos de hoy, sin llamar de días pasados y lo demás, cerrado para que no estorbe. Cada contacto sale una sola vez.
+  // Orden de su panel: pendientes por llamar (ya llegó su fecha), contactos de hoy, sin llamar de días pasados y lo demás. Cada contacto sale una sola vez.
   // Pendiente por llamar = ya pasó la fecha y hora que ella puso. Sin fecha no se le pone enfrente (el administrador sí los ve en su Seguimiento).
   const atrasos = new Map(abiertos.map((l) => [l.id, atraso(l, 3, ahora)] as const).filter(([, a]) => a?.porFecha));
   const vencidos = abiertos.filter((l) => atrasos.has(l.id)).sort((a, b) => atrasos.get(a.id)!.desde.getTime() - atrasos.get(b.id)!.desde.getTime());
@@ -71,7 +71,7 @@ export default async function PanelVendedoras({ params, searchParams }: { params
   const notasVencidas = notasPendientes.filter((n) => n.recordarEl && n.recordarEl <= ahora);
 
   type L = (typeof asignadosHoy)[number];
-  let lista: { titulo: string; ayuda?: string; leads: L[]; numerada?: boolean; plegada?: boolean; fija?: boolean }[] = [];
+  let lista: { titulo: string; ayuda?: string; leads: L[]; numerada?: boolean; fija?: boolean }[] = [];
   let notasVista: { pendientes: NotaVista[]; hechas: NotaVista[] } | null = null;
   let conteos: Map<string, number> | null = null;
   let ventasVista: { mes: string; nombreMes: string; anterior: string; siguiente: string; oficial: Awaited<ReturnType<typeof conteoOficial>>; revision: VentaPropia[]; aprobadas: VentaPropia[] } | null = null;
@@ -81,9 +81,9 @@ export default async function PanelVendedoras({ params, searchParams }: { params
       { titulo: "Pendientes por llamar", ayuda: "Ya llegó la fecha y hora que les pusiste", leads: vencidos, fija: true },
       { titulo: "Contactos de hoy", ayuda: "Llámalos de arriba hacia abajo; cada uno se queda en su lugar", leads: asignadosHoy.filter((l) => !l.ocultoEl && !atrasos.has(l.id) && !esInteres(l) && !esCotizacion(l)), numerada: true, fija: true },
       { titulo: "Sin llamar de días pasados", ayuda: "Todavía no tienen ningún contacto", leads: sinLlamar },
-      { titulo: "Interesados", ayuda: "Ya mostraron interés", leads: interesados, plegada: true },
-      { titulo: "Cotizaciones sin respuesta", ayuda: "Las que llevan más tiempo esperando, primero", leads: cotizaciones, plegada: true },
-      { titulo: "No contestaron, sin próxima fecha", leads: sinContestar, plegada: true },
+      { titulo: "Interesados", ayuda: "Ya mostraron interés", leads: interesados },
+      { titulo: "Cotizaciones sin respuesta", ayuda: "Las que llevan más tiempo esperando, primero", leads: cotizaciones },
+      { titulo: "No contestaron, sin próxima fecha", leads: sinContestar },
     ];
   } else if (ver === "recordatorios") {
     lista = [{ titulo: "Próximos recordatorios", ayuda: "Ordenados por fecha", leads: proximos }];
@@ -151,9 +151,11 @@ export default async function PanelVendedoras({ params, searchParams }: { params
 
   // En el celular cada tarjeta pesa: se muestran por partes (la lista de hoy va completa). «g» es el grupo que se amplió con «Mostrar más»
   const POR_PARTE = 30;
-  // Cada apartado se abre o se cierra y así se queda (galleta del navegador: «apartado:1» abierto, «apartado:0» cerrado). Los cerrados no se cargan
+  // Todos los apartados empiezan cerrados cada día; los que ella abre se quedan abiertos hasta que los cierre o termine el día
+  // (galleta del navegador: «apartado:1» abierto). Los cerrados no se cargan. Si la pestaña es una sola lista, se ve abierta.
+  const unaSola = lista.length === 1;
   const guardados = new Map(((await cookies()).get(COOKIE_APARTADOS)?.value ?? "").split(".").map((x) => x.split(":") as [string, string]));
-  const abiertoDe = (g: { titulo: string; plegada?: boolean }) => { const x = guardados.get(claveApartado(g.titulo)); return x ? x === "1" : !g.plegada; };
+  const abiertoDe = (g: { titulo: string }) => { const x = guardados.get(claveApartado(g.titulo)); return x ? x === "1" : unaSola; };
   const todosLosIds = lista.map((g) => g.leads.map((l) => l.id));
   const totales = new Map(lista.map((g) => [g.titulo, g.leads.length]));
   lista = lista.map((g, i) => ({ ...g, leads: !abiertoDe(g) ? [] : g.numerada ? g.leads : g.leads.slice(0, sp.g === String(i) ? Math.max(POR_PARTE, Number(sp.n) || 0) : POR_PARTE) }));
