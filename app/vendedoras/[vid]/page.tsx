@@ -1,10 +1,12 @@
 import Image from "next/image";
 import Link from "next/link";
+import { cookies } from "next/headers";
 import { LogOut, NotebookPen, PhoneCall } from "lucide-react";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { CERRADOS, CONTACTOS_POR_DIA, diaMx, fmtMx, metricas, panelDe, rangoDia, requerirVendedora } from "@/lib/vendedoras";
 import { conteoOficial } from "@/lib/ventas-vendedoras";
+import { COOKIE_APARTADOS, claveApartado } from "@/lib/apartados";
 import { atraso, esCotizacion, esInteres } from "@/lib/seguimiento";
 import { Impulso } from "@/components/impulso";
 import { salirVendedora } from "../actions";
@@ -55,8 +57,8 @@ export default async function PanelVendedoras({ params, searchParams }: { params
     db.notaVendedora.findMany({ where: { ...mias, hecha: false }, orderBy: [{ recordarEl: { sort: "asc", nulls: "last" } }, { creado: "desc" }] }),
     db.lead.count({ where: { ...mias, ocultoEl: { not: null } } }),
   ]);
-  // Orden de su panel: atrasados y contactos de hoy; lo demás va plegado para que no estorbe. Cada contacto sale una sola vez.
-  // Atrasado = ya pasó la fecha y hora que ella puso. Sin fecha no se le pone enfrente (el administrador sí los ve en su Seguimiento).
+  // Orden de su panel: pendientes por llamar (ya llegó su fecha), contactos de hoy, sin llamar de días pasados y lo demás, cerrado para que no estorbe. Cada contacto sale una sola vez.
+  // Pendiente por llamar = ya pasó la fecha y hora que ella puso. Sin fecha no se le pone enfrente (el administrador sí los ve en su Seguimiento).
   const atrasos = new Map(abiertos.map((l) => [l.id, atraso(l, 3, ahora)] as const).filter(([, a]) => a?.porFecha));
   const vencidos = abiertos.filter((l) => atrasos.has(l.id)).sort((a, b) => atrasos.get(a.id)!.desde.getTime() - atrasos.get(b.id)!.desde.getTime());
   const libres = abiertos.filter((l) => !atrasos.has(l.id));
@@ -69,18 +71,18 @@ export default async function PanelVendedoras({ params, searchParams }: { params
   const notasVencidas = notasPendientes.filter((n) => n.recordarEl && n.recordarEl <= ahora);
 
   type L = (typeof asignadosHoy)[number];
-  let lista: { titulo: string; ayuda?: string; leads: L[]; numerada?: boolean; plegada?: boolean }[] = [];
+  let lista: { titulo: string; ayuda?: string; leads: L[]; numerada?: boolean; plegada?: boolean; fija?: boolean }[] = [];
   let notasVista: { pendientes: NotaVista[]; hechas: NotaVista[] } | null = null;
   let conteos: Map<string, number> | null = null;
   let ventasVista: { mes: string; nombreMes: string; anterior: string; siguiente: string; oficial: Awaited<ReturnType<typeof conteoOficial>>; revision: VentaPropia[]; aprobadas: VentaPropia[] } | null = null;
 
   if (ver === "hoy") {
     lista = [
-      { titulo: "Atrasados", ayuda: "Ya pasó la fecha que les pusiste. Regístralos, cámbiales la fecha, ocúltalos o elimínalos", leads: vencidos },
-      { titulo: "Contactos de hoy", ayuda: "Llámalos de arriba hacia abajo; cada uno se queda en su lugar", leads: asignadosHoy.filter((l) => !l.ocultoEl && !atrasos.has(l.id) && !esInteres(l) && !esCotizacion(l)), numerada: true },
+      { titulo: "Pendientes por llamar", ayuda: "Ya llegó la fecha y hora que les pusiste", leads: vencidos, fija: true },
+      { titulo: "Contactos de hoy", ayuda: "Llámalos de arriba hacia abajo; cada uno se queda en su lugar", leads: asignadosHoy.filter((l) => !l.ocultoEl && !atrasos.has(l.id) && !esInteres(l) && !esCotizacion(l)), numerada: true, fija: true },
+      { titulo: "Sin llamar de días pasados", ayuda: "Todavía no tienen ningún contacto", leads: sinLlamar },
       { titulo: "Interesados", ayuda: "Ya mostraron interés", leads: interesados, plegada: true },
       { titulo: "Cotizaciones sin respuesta", ayuda: "Las que llevan más tiempo esperando, primero", leads: cotizaciones, plegada: true },
-      { titulo: "Sin llamar de días anteriores", leads: sinLlamar, plegada: true },
       { titulo: "No contestaron, sin próxima fecha", leads: sinContestar, plegada: true },
     ];
   } else if (ver === "recordatorios") {
@@ -149,9 +151,12 @@ export default async function PanelVendedoras({ params, searchParams }: { params
 
   // En el celular cada tarjeta pesa: se muestran por partes (la lista de hoy va completa). «g» es el grupo que se amplió con «Mostrar más»
   const POR_PARTE = 30;
+  // Cada apartado se abre o se cierra y así se queda (galleta del navegador: «apartado:1» abierto, «apartado:0» cerrado). Los cerrados no se cargan
+  const guardados = new Map(((await cookies()).get(COOKIE_APARTADOS)?.value ?? "").split(".").map((x) => x.split(":") as [string, string]));
+  const abiertoDe = (g: { titulo: string; plegada?: boolean }) => { const x = guardados.get(claveApartado(g.titulo)); return x ? x === "1" : !g.plegada; };
   const todosLosIds = lista.map((g) => g.leads.map((l) => l.id));
   const totales = new Map(lista.map((g) => [g.titulo, g.leads.length]));
-  lista = lista.map((g, i) => ({ ...g, leads: g.numerada ? g.leads : g.leads.slice(0, sp.g === String(i) ? Math.max(POR_PARTE, Number(sp.n) || 0) : g.plegada ? 0 : POR_PARTE) }));
+  lista = lista.map((g, i) => ({ ...g, leads: !abiertoDe(g) ? [] : g.numerada ? g.leads : g.leads.slice(0, sp.g === String(i) ? Math.max(POR_PARTE, Number(sp.n) || 0) : POR_PARTE) }));
   const urlMas = (i: number, n: number) => `${base}?${new URLSearchParams([...Object.entries(sp).filter(([k, x]) => x && k !== "n" && k !== "g"), ["g", String(i)], ["n", String(n)]] as [string, string][])}`;
 
   // Registros (llamadas y WhatsApp) y venta reportada de los contactos que se muestran
@@ -362,10 +367,9 @@ export default async function PanelVendedoras({ params, searchParams }: { params
 
         {lista.map((g, i) => {
           const total = totales.get(g.titulo) ?? 0;
-          if (ver === "hoy" && !total && !g.numerada) return null;
-          if (g.plegada && !g.leads.length) return <Link key={g.titulo} href={urlMas(i, POR_PARTE)} scroll={false} className="mt-4 flex min-h-12 items-center justify-between gap-3 border-b border-linea px-1 text-sm font-medium text-neutral-700"><span>{g.titulo}</span><span className="cifra text-neutral-500">{total} · Ver</span></Link>;
+          if (ver === "hoy" && !total && !g.fija) return null;
           return (
-            <GrupoContactos key={`${ver}-${g.titulo}`} titulo={g.titulo} total={total} ayuda={g.ayuda} rojo={g.titulo === "Atrasados"} ids={todosLosIds[i]} ocultos={ver === "ocultos"}>
+            <GrupoContactos key={`${ver}-${g.titulo}`} titulo={g.titulo} total={total} ayuda={g.ayuda} rojo={g.titulo === "Pendientes por llamar" && total > 0} abiertoInicial={abiertoDe(g)} cargado={g.leads.length > 0 || total === 0} ruta={base} ids={todosLosIds[i]} ocultos={ver === "ocultos"}>
               {total === 0 ? <p className="card px-4 py-6 text-center text-sm text-neutral-500"><PhoneCall size={16} className="mx-auto mb-1 text-neutral-300" aria-hidden />Nada aquí por ahora.</p> : (
                 <ul className="space-y-3">
                   {g.leads.map((l, k) => <TarjetaLead key={l.id} l={vista(l)} atraso={textoAtraso(l)} numero={g.numerada ? k + 1 : undefined} siguiente={g.numerada && l.id === g.leads.find((x) => x.estado === "PENDIENTE")?.id} />)}

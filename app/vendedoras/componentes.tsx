@@ -1,9 +1,10 @@
 "use client";
 import { useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useState, useTransition } from "react";
-import { Bell, CalendarClock, Check, CircleDollarSign, Eye, EyeOff, History, MessageCircle, NotebookPen, Pencil, Phone, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { Bell, CalendarClock, Check, ChevronDown, CircleDollarSign, Eye, EyeOff, History, MessageCircle, NotebookPen, Pencil, Phone, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import { ChipCanal, FormRegistro, ListaRegistros, RESULTADOS_UI, enDias, fmt, txtRes, type RegistroVista } from "@/components/registros-contacto";
 import { Aviso, useAccion } from "@/components/accion";
+import { COOKIE_APARTADOS, claveApartado } from "@/lib/apartados";
 import { CamposVenta, SERVICIOS, aFormData, type DatosVenta } from "@/components/campos-venta";
 import { digitosTel, enlaceWhats } from "@/lib/telefono";
 import { agregarContactoPropio, borrarNota, crearNota, editarNota, editarRegistro, editarVenta, eliminarContactos, guardarObservaciones, marcarNota, ocultarContactos, ponerFecha, registrarLlamada, registrarVenta } from "./actions";
@@ -27,32 +28,55 @@ const CERRADOS_UI = ["VENDIDO", "NO_INTERESA", "SIN_CONTACTO"];
 type Seleccion = { activa: boolean; marcados: Set<string>; marcar: (id: string) => void; ocupado: boolean; ocultar: (ids: string[], ocultar: boolean) => void; eliminar: (ids: string[], nombre?: string) => void };
 const ContextoSeleccion = createContext<Seleccion | null>(null);
 
-/** Un apartado de la lista: permite ocultar o eliminar contactos, de uno en uno o varios a la vez. `ids`: todos los del apartado, también los que aún no se muestran. */
-export function GrupoContactos({ titulo, total, ayuda, rojo, ids, ocultos, children }: { titulo: string; total: number; ayuda?: string; rojo?: boolean; ids: string[]; ocultos?: boolean; children: React.ReactNode }) {
+/** Recuerda en este navegador si un apartado quedó abierto o cerrado. */
+function guardarApartado(ruta: string, titulo: string, abierto: boolean) {
+  const actual = document.cookie.split("; ").find((c) => c.startsWith(`${COOKIE_APARTADOS}=`))?.slice(COOKIE_APARTADOS.length + 1) ?? "";
+  const m = new Map(actual.split(".").filter(Boolean).map((x) => x.split(":") as [string, string]));
+  m.set(claveApartado(titulo), abierto ? "1" : "0");
+  document.cookie = `${COOKIE_APARTADOS}=${[...m].map((x) => x.join(":")).join(".")}; path=${ruta}; max-age=${365 * 86400}; samesite=lax`;
+}
+
+/** Un apartado de la lista, que se abre o se cierra: permite ocultar o eliminar contactos, de uno en uno o varios a la vez. `ids`: todos los del apartado, también los que aún no se muestran. */
+export function GrupoContactos({ titulo, total, ayuda, rojo, abiertoInicial, cargado, ruta, ids, ocultos, children }: { abiertoInicial: boolean; cargado: boolean; ruta: string; titulo: string; total: number; ayuda?: string; rojo?: boolean; ids: string[]; ocultos?: boolean; children: React.ReactNode }) {
+  const router = useRouter();
+  const [abierto, setAbierto] = useState(abiertoInicial);
   const [activa, setActiva] = useState(false);
   const [elegidos, setElegidos] = useState<Set<string>>(new Set());
   const { pendiente, aviso, setAviso, correr } = useAccion();
   const marcados = new Set(ids.filter((id) => elegidos.has(id))); // los que ya salieron de la lista no cuentan
   const n = marcados.size;
   const cerrar = () => { setActiva(false); setElegidos(new Set()); };
+  const alternar = () => {
+    const x = !abierto;
+    setAbierto(x);
+    guardarApartado(ruta, titulo, x);
+    if (!x) cerrar();
+    else if (!cargado) router.refresh(); // cerrado no se había cargado: se piden sus contactos
+  };
   const ocultar = (x: string[], si: boolean) => correr(() => ocultarContactos(x, si), cerrar);
   const eliminar = (x: string[], nombre?: string) => {
     if (confirm(`¿Eliminar ${nombre ?? `${x.length} ${x.length === 1 ? "contacto" : "contactos"}`} con sus registros?\n\nYa no podrás verlo en tu panel; solo el administrador puede recuperarlo. Si solo quieres quitarlo de tu lista, usa «Ocultar».`)) correr(() => eliminarContactos(x), cerrar);
   };
   return (
     <ContextoSeleccion.Provider value={{ activa, marcados, ocupado: pendiente, ocultar, eliminar, marcar: (id) => setElegidos((s) => { const c = new Set(s); if (!c.delete(id)) c.add(id); return c; }) }}>
-      <section className="mt-7">
-        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 px-1">
-          <div className="min-w-0">
-            <h2 className={`text-lg font-semibold ${rojo ? "text-red-700" : ""}`}>{titulo} <span className="cifra font-normal opacity-60">{total}</span></h2>
-            {ayuda && <p className="text-xs text-neutral-500">{ayuda}</p>}
+      <section className={abierto ? "mt-6" : "mt-2 border-b border-linea"}>
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
+          <div className="min-w-0 flex-1 basis-60">
+            <h2 className={`text-lg font-semibold ${rojo ? "text-red-700" : ""}`}>
+              <button type="button" onClick={alternar} aria-expanded={abierto} className="flex min-h-11 w-full items-center gap-2 text-left">
+                <ChevronDown size={18} className={`shrink-0 text-neutral-400 transition-transform ${abierto ? "" : "-rotate-90"}`} aria-hidden />
+                <span>{titulo} <span className="cifra font-normal opacity-60">{total}</span></span>
+              </button>
+            </h2>
+            {abierto && ayuda && <p className="text-xs text-neutral-500">{ayuda}</p>}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {!activa && <Aviso aviso={aviso} />}
-            {total > 0 && <button type="button" onClick={() => { setAviso(null); if (activa) cerrar(); else setActiva(true); }} className="btn min-h-10">{activa ? "Cancelar" : "Seleccionar varios"}</button>}
+            {abierto && cargado && total > 0 && <button type="button" onClick={() => { setAviso(null); if (activa) cerrar(); else setActiva(true); }} className="btn min-h-10">{activa ? "Cancelar" : "Seleccionar varios"}</button>}
+            <button type="button" onClick={alternar} className="btn min-h-10" aria-label={`${abierto ? "Cerrar" : "Abrir"} el apartado ${titulo}`}>{abierto ? "Cerrar" : "Abrir"}</button>
           </div>
         </div>
-        {children}
+        {abierto && (cargado ? children : <p role="status" className="card px-4 py-6 text-center text-sm text-neutral-500">Cargando…</p>)}
         {activa && (
           <div role="region" aria-label="Contactos seleccionados" className="sticky bottom-3 z-20 mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-linea bg-white p-3 shadow-flotante">
             <span className="cifra text-sm font-semibold">{n} {n === 1 ? "seleccionado" : "seleccionados"}</span>
