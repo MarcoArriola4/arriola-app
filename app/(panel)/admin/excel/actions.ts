@@ -3,7 +3,7 @@ import { revalidatePath } from "next/cache";
 import { db } from "@/lib/db";
 import { requerirAdmin } from "@/lib/auth";
 import { solicitarRevisionMarcas } from "@/app/actions";
-import { aprobarDiferencia, registrarComparacion } from "@/lib/comparar-excel";
+import { aprobarDiferencia, corregirVendio, registrarComparacion } from "@/lib/comparar-excel";
 import { numeroValido } from "@/lib/pendientes";
 import { intentar, type Resultado } from "@/lib/vendedoras";
 
@@ -27,7 +27,7 @@ export async function compararExcel(form: FormData): Promise<Resultado<{ porRevi
 }
 
 /** Aprueba en orden (la marca nueva antes que sus demás cobros). Lo que no se puede aprobar se queda en la lista con su motivo. */
-export async function aprobarExcel(ids: string[], elegido: Record<string, { servicio?: string; marca?: string }>): Promise<Resultado<{ fallas: Record<string, string> }>> {
+export async function aprobarExcel(ids: string[], elegido: Record<string, { servicio?: string; marca?: string; vendio?: string }>): Promise<Resultado<{ fallas: Record<string, string> }>> {
   let hechas = 0;
   return intentar(async () => {
     const admin = await requerirAdmin();
@@ -43,6 +43,16 @@ export async function aprobarExcel(ids: string[], elegido: Record<string, { serv
     refrescar();
     return { fallas };
   }, (r) => [hechas && `${hechas} ${hechas === 1 ? "aprobada: ya está" : "aprobadas: ya están"} en la app`, r && Object.keys(r.fallas).length && `${Object.keys(r.fallas).length} no se ${Object.keys(r.fallas).length === 1 ? "pudo" : "pudieron"} aprobar (ve el motivo en la lista)`].filter(Boolean).join(" · "));
+}
+
+/** Cambia quién vendió en una o varias filas de la lista. */
+export async function cambiarVendioExcel(ids: string[], nombre: string): Promise<Resultado> {
+  let n = 0;
+  return intentar(async () => {
+    await requerirAdmin();
+    n = await corregirVendio(db, ids.slice(0, 200), nombre);
+    refrescar();
+  }, () => `Quién vendió: ${nombre.trim() || "sin registrar"}${n > 1 ? ` en ${n}` : ""}`);
 }
 
 /** Cancelar: sale de la lista y no se vuelve a proponer. La app no cambia. */

@@ -3,7 +3,7 @@ import { ChevronLeft } from "lucide-react";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { requerirAdmin } from "@/lib/auth";
-import { ESTADOS_TRABAJO, fmtFecha, mxn } from "@/lib/catalogos";
+import { ESTADOS_TRABAJO, claveVendedor, fmtFecha, mxn, nombrePropio } from "@/lib/catalogos";
 import { SIN_NOMBRE, type DatosFila, type ResumenComparacion, type TipoDiferencia } from "@/lib/comparar-excel";
 import { fmtMx } from "@/lib/vendedoras";
 import { Encabezado, Vacio } from "@/components/ui";
@@ -24,13 +24,17 @@ export default async function CompararExcel({ searchParams }: { searchParams: Pr
     estado: canceladas ? "CANCELADA" : "PENDIENTE", ...(ver && !canceladas && { tipo: ver }),
     ...(t && { OR: [{ cliente: { contains: t, mode: "insensitive" } }, { denominacion: { contains: t, mode: "insensitive" } }] }),
   };
-  const [filas, total, conteo, carga] = await Promise.all([
+  const [filas, total, conteo, carga, usados] = await Promise.all([
     db.revisionExcel.findMany({ where, orderBy: { fila: "desc" }, skip: (pagina - 1) * POR_PAGINA, take: POR_PAGINA }),
     db.revisionExcel.count({ where }),
     db.revisionExcel.groupBy({ by: ["estado", "tipo"], _count: true }),
     db.cargaExcel.findFirst({ orderBy: { creado: "desc" } }),
+    db.servicio.groupBy({ by: ["vendedor"], where: { vendedor: { not: null } }, _count: true, orderBy: { _count: { vendedor: "desc" } } }),
   ]);
   const exps = new Map((await db.expediente.findMany({ where: { id: { in: filas.map((f) => f.expedienteId).filter((x): x is string => !!x) } }, select: { id: true, clienteId: true } })).map((e) => [e.id, e.clienteId]));
+  // En «Pagos distintos» el cobro ya está en la app: se muestra quién lo vendió ahí
+  const enApp = new Map((await db.servicio.findMany({ where: { id: { in: filas.map((f) => f.servicioId).filter((x): x is string => !!x) } }, select: { id: true, vendedor: true } })).map((s) => [s.id, s.vendedor]));
+  const vendedores = [...new Map(usados.map((u) => [claveVendedor(u.vendedor!), nombrePropio(claveVendedor(u.vendedor!))])).values()];
   const cuantas = (estado: string, tipo?: string) => conteo.filter((c) => c.estado === estado && (!tipo || c.tipo === tipo)).reduce((a, c) => a + c._count, 0);
   const pendientes = cuantas("PENDIENTE");
   const url = conFiltros("/admin/excel", { ver: sp.ver, q: sp.q });
@@ -39,10 +43,12 @@ export default async function CompararExcel({ searchParams }: { searchParams: Pr
   const items: ItemExcel[] = filas.map((f) => {
     const d = JSON.parse(f.datos) as DatosFila, c = f.expedienteId ? exps.get(f.expedienteId) : null;
     return {
-      id: f.id, tipo: f.tipo as TipoDiferencia, fila: f.fila, cliente: f.cliente, marca: f.denominacion, sinMarca: f.denominacion === SIN_NOMBRE, numero: d.numero, aviso: f.aviso, servicio: d.servicio,
+      id: f.id, tipo: f.tipo as TipoDiferencia, fila: f.fila, cliente: f.cliente, marca: f.denominacion, sinMarca: f.denominacion === SIN_NOMBRE, numero: d.numero, servicio: d.servicio,
       fecha: d.fecha ? fmtFecha(new Date(`${d.fecha}T00:00:00Z`)) : null, costo: mxn.format(d.pagos.costo ?? 0), pagado: mxn.format(d.pagos.pagado), debe: (d.pagos.costo ?? 0) > d.pagos.pagado ? mxn.format((d.pagos.costo ?? 0) - d.pagos.pagado) : null,
       antes: d.antes ? { costo: mxn.format(d.antes.costo ?? 0), pagado: mxn.format(d.antes.pagado) } : null,
-      extra: [d.banco, d.vendedor && `vendió ${d.vendedor}`, d.estadoTrabajo && (ESTADOS_TRABAJO[d.estadoTrabajo]?.txt ?? d.estadoTrabajo), d.avance].filter(Boolean).join(" · "),
+      vendio: (f.tipo === "PAGO" && !d.vendioEditado ? enApp.get(f.servicioId ?? "") : d.vendedor) ?? "",
+      aviso: [f.aviso, f.tipo !== "PAGO" && !d.vendioEditado && d.columnasVenta?.includes(",") && "Tu Excel marca a más de una persona en esta venta: confirma quién vendió"].filter(Boolean).join(" · ") || null,
+      extra: [d.banco, d.estadoTrabajo && (ESTADOS_TRABAJO[d.estadoTrabajo]?.txt ?? d.estadoTrabajo), d.avance].filter(Boolean).join(" · "),
       href: c ? `/clientes/${c}?marca=${f.expedienteId}` : null,
     };
   });
@@ -70,7 +76,7 @@ export default async function CompararExcel({ searchParams }: { searchParams: Pr
           </form>
         </>
       )}
-      {items.length ? <ListaExcel key={`${ver}|${pagina}|${t ?? ""}`} items={items} canceladas={canceladas} /> : carga && <div className="card"><Vacio>{canceladas ? "No has cancelado nada." : t ? "Nada coincide con tu búsqueda." : "No hay nada por revisar aquí."}</Vacio></div>}
+      {items.length ? <ListaExcel key={`${ver}|${pagina}|${t ?? ""}`} items={items} canceladas={canceladas} vendedores={vendedores} /> : carga && <div className="card"><Vacio>{canceladas ? "No has cancelado nada." : t ? "Nada coincide con tu búsqueda." : "No hay nada por revisar aquí."}</Vacio></div>}
       <Paginas pagina={pagina} total={total} porPagina={POR_PAGINA} url={(p) => url({ p: String(p) })} />
     </>
   );

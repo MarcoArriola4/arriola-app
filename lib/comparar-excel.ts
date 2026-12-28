@@ -12,6 +12,8 @@ export type DatosFila = {
   titular: string; numero: string | null; telefono: string | null; correo: string | null; claveImpi: string | null;
   servicio: string; fecha: string | null; pagos: Pagos; textoPago: string | null; banco: string | null; vendedor: string | null; origen: string | null; columnasVenta: string | null;
   avance: string | null; estadoTrabajo: string | null; respuesta: string | null; notas: string | null;
+  /** true = el administrador cambió quién vendió en la lista (manda sobre el Excel) */
+  vendioEditado?: boolean;
   /** PAGO: lo que tenía la app al comparar */
   antes?: { costo: number | null; pagado: number };
 };
@@ -167,8 +169,12 @@ export async function registrarComparacion(db: PrismaClient, archivo: ArrayBuffe
   const { filas, grupos, ignoradas } = await leerPagos(archivo, await leerAlias(db), true);
   if (!filas.length) throw new Error("No encontré filas con datos en la pestaña «Pagos»");
   const r = comparar(grupos.values(), await leerApp(db));
-  const canceladas = new Set((await db.revisionExcel.findMany({ where: { estado: "CANCELADA" }, select: { clave: true } })).map((x) => x.clave));
+  const previas = await db.revisionExcel.findMany({ where: { estado: { in: ["PENDIENTE", "CANCELADA"] } }, select: { clave: true, estado: true, datos: true } });
+  const canceladas = new Set(previas.filter((x) => x.estado === "CANCELADA").map((x) => x.clave));
   const nuevas = r.difs.filter((d) => !canceladas.has(d.clave));
+  // Quién vendió, si ya se había corregido en la lista, se conserva al volver a subir el Excel
+  const corregidas = new Map(previas.map((x) => [x.clave, JSON.parse(x.datos) as DatosFila] as const).filter(([, d]) => d.vendioEditado));
+  for (const d of nuevas) { const c = corregidas.get(d.clave); if (c) Object.assign(d.datos, { vendedor: c.vendedor, vendioEditado: true }); }
   const resumen: ResumenComparacion = { filas: filas.length, iguales: r.iguales, eliminadas: r.eliminadas, canceladas: r.difs.length - nuevas.length, appConMas: r.appConMas, sinLeer: [...r.sinLeer, ...ignoradas].sort((a, b) => a - b), porRevisar: nuevas.length };
   await db.$transaction([
     // (si algo ya aprobado vuelve a faltar, es que después se quitó de la app: se propone de nuevo)
@@ -179,15 +185,26 @@ export async function registrarComparacion(db: PrismaClient, archivo: ArrayBuffe
   return resumen;
 }
 
+const limpiarNombre = (s: string) => s.replace(/\s+/g, " ").trim().slice(0, 80) || null;
+
+/** Corrige quién vendió en filas por revisar (todavía no cambia la app). */
+export async function corregirVendio(db: PrismaClient, ids: string[], nombre: string) {
+  const vendedor = limpiarNombre(nombre);
+  const filas = await db.revisionExcel.findMany({ where: { id: { in: ids }, estado: "PENDIENTE", tipo: { not: "NUMERO" } }, select: { id: true, datos: true } });
+  await db.$transaction(filas.map((f) => db.revisionExcel.updateMany({ where: { id: f.id, estado: "PENDIENTE" }, data: { datos: JSON.stringify({ ...(JSON.parse(f.datos) as DatosFila), vendedor, vendioEditado: true }) } })));
+  return filas.length;
+}
+
 const fechaUTC = (s: string | null) => (s ? new Date(`${s}T00:00:00Z`) : null);
 
 /** Aprueba una diferencia: la pasa a la app, completa o nada. Devuelve la marca que cambió. */
-export async function aprobarDiferencia(db: PrismaClient, id: string, autor: string, { servicio, marca }: { servicio?: string; marca?: string } = {}) {
+export async function aprobarDiferencia(db: PrismaClient, id: string, autor: string, { servicio, marca, vendio }: { servicio?: string; marca?: string; vendio?: string } = {}) {
   const r = await db.$transaction(async (tx) => {
     const tomada = await tx.revisionExcel.updateMany({ where: { id, estado: "PENDIENTE" }, data: { estado: "APROBADA", revisadoEl: new Date(), revisadoPor: autor } });
     if (!tomada.count) throw new Error("Esto ya se revisó. Recarga la página.");
     const x = await tx.revisionExcel.findUniqueOrThrow({ where: { id } });
     const d = JSON.parse(x.datos) as DatosFila;
+    if (vendio !== undefined && (x.tipo === "PAGO" || limpiarNombre(vendio) !== d.vendedor)) Object.assign(d, { vendedor: limpiarNombre(vendio), vendioEditado: true });
     const evento = (expedienteId: string, titulo: string, detalle: string | null) => tx.evento.create({ data: { expedienteId, fecha: new Date(), titulo, detalle, autor } });
     const origen = `Excel de pagos, fila ${x.fila}`;
     const cambio = "Cambió en la app después de comparar. Vuelve a subir el Excel.";
@@ -195,8 +212,8 @@ export async function aprobarDiferencia(db: PrismaClient, id: string, autor: str
     if (x.tipo === "PAGO") {
       const s = await tx.servicio.findUnique({ where: { id: x.servicioId! } });
       if (!s || s.costo !== d.antes!.costo || s.pagado !== d.antes!.pagado) throw new Error(cambio);
-      await tx.servicio.update({ where: { id: s.id }, data: { ...d.pagos, textoPago: d.textoPago ?? s.textoPago, banco: s.banco ?? d.banco, editadoEnApp: true } });
-      await evento(s.expedienteId, "Pago actualizado con el Excel", `Pagado ${mxn.format(s.pagado)} de ${mxn.format(s.costo ?? 0)} → ${mxn.format(d.pagos.pagado)} de ${mxn.format(d.pagos.costo ?? 0)} · ${origen}`);
+      await tx.servicio.update({ where: { id: s.id }, data: { ...d.pagos, textoPago: d.textoPago ?? s.textoPago, banco: s.banco ?? d.banco, ...(d.vendioEditado && { vendedor: d.vendedor }), editadoEnApp: true } });
+      await evento(s.expedienteId, "Pago actualizado con el Excel", `Pagado ${mxn.format(s.pagado)} de ${mxn.format(s.costo ?? 0)} → ${mxn.format(d.pagos.pagado)} de ${mxn.format(d.pagos.costo ?? 0)}${d.vendioEditado && d.vendedor !== s.vendedor ? ` · Vendió: ${s.vendedor ?? "sin registrar"} → ${d.vendedor ?? "sin registrar"}` : ""} · ${origen}`);
       return { expedienteId: s.expedienteId, servicioId: s.id, numero: null as string | null };
     }
 
@@ -243,7 +260,7 @@ export async function aprobarDiferencia(db: PrismaClient, id: string, autor: str
       },
     });
     if (tipo === "TITULO") await tx.expediente.updateMany({ where: { id: exp.id, tituloVendido: null }, data: { tituloVendido: s.fechaContratacion ?? new Date() } });
-    await evento(exp.id, `${creada ? "Marca y cobro agregados" : "Cobro agregado"} desde el Excel: ${(TIPOS_SERVICIO[tipo] ?? tipo).toLowerCase()}`, `Costo ${mxn.format(d.pagos.costo ?? 0)} · pagado ${mxn.format(d.pagos.pagado)} · ${origen}`);
+    await evento(exp.id, `${creada ? "Marca y cobro agregados" : "Cobro agregado"} desde el Excel: ${(TIPOS_SERVICIO[tipo] ?? tipo).toLowerCase()}`, `Costo ${mxn.format(d.pagos.costo ?? 0)} · pagado ${mxn.format(d.pagos.pagado)}${d.vendedor ? ` · vendió ${d.vendedor}` : ""} · ${origen}`);
     await tx.revisionExcel.update({ where: { id }, data: { servicioId: s.id, expedienteId: exp.id } });
     return { expedienteId: exp.id, servicioId: s.id, numero: creada ? d.numero : null };
   }, { timeout: 30_000, maxWait: 15_000 });

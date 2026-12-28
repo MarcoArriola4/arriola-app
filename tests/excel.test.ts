@@ -132,3 +132,22 @@ test("pagos sin nombre de marca o sin consecutivo: se proponen; cada uno es su t
   assert.equal(await db.cliente.count(), 1);
   assert.equal((await subir(x)).porRevisar, 0);
 });
+
+test("quién vendió: se corrige en la lista, se conserva al volver a subir, y pasa al cobro al aprobar", async () => {
+  await limpiar();
+  const e = await marca(db, { denominacion: "FARO", numeroExpediente: "3999030" });
+  const cliente = (await db.cliente.findUniqueOrThrow({ where: { id: e.clienteId } })).nombre, base = { cliente, marca: "FARO", id: 3999030 };
+  const viejo = await db.servicio.create({ data: { expedienteId: e.id, fechaContratacion: dia("2026-10-01"), costo: 7400, pagado: 3700, vendedor: "Zaira" } });
+  const x: F[] = [{ ...base, fecha: "2026-10-01", costo: 7400, verde: "I" }, { ...base, fecha: "2026-12-01", costo: 3200 }, { ...base, fecha: "2026-12-02", costo: 2500 }];
+  await subir(x);
+  const [, b] = await lista();
+  assert.equal(await m.corregirVendio(db, [b.id], "  Gabriel "), 1);
+  await subir(x);
+  const [p2, b2, c2] = await lista();
+  assert.equal(JSON.parse(b2.datos).vendedor, "Gabriel");
+  await m.aprobarDiferencia(db, p2.id, "Prueba"); // sin corregir: se queda quien estaba en la app
+  await m.aprobarDiferencia(db, b2.id, "Prueba", { vendio: "Gabriel" });
+  await m.aprobarDiferencia(db, c2.id, "Prueba", { vendio: "Tanya" });
+  assert.equal((await db.servicio.findUniqueOrThrow({ where: { id: viejo.id } })).vendedor, "Zaira");
+  assert.deepEqual((await db.servicio.findMany({ where: { expedienteId: e.id }, orderBy: { fechaContratacion: "asc" } })).map((s) => s.vendedor), ["Zaira", "Gabriel", "Tanya"]);
+});
