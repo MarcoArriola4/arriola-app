@@ -46,7 +46,7 @@ export function ListaExcel({ items, canceladas }: { items: ItemExcel[]; cancelad
   const varios = elegidos.length ? ` (${elegidos.length})` : "";
   return (
     <>
-      <div className="sticky top-16 z-10 mb-3 flex flex-wrap items-center gap-2 bg-fondo py-2">
+      <div className="z-10 mb-3 lg:sticky lg:top-16 flex flex-wrap items-center gap-2 bg-fondo py-2">
         <label className="btn min-h-10 cursor-pointer"><input type="checkbox" checked={elegidos.length === items.length} onChange={(e) => setSel(e.target.checked ? new Set(items.map((i) => i.id)) : new Set())} className="accent-marca-oscuro" /> Seleccionar esta página</label>
         {!canceladas && <button type="button" disabled={!elegidos.length || pendiente} onClick={() => { if (confirm(`¿Aprobar ${elegidos.length}? Se agregan a la app.`)) aprobar(elegidos); }} className="btn-primario min-h-10"><Check size={15} aria-hidden /> Aprobar{varios}</button>}
         <button type="button" disabled={!elegidos.length || pendiente} onClick={() => cancelar(elegidos)} className="btn min-h-10">{canceladas ? <><RotateCcw size={14} aria-hidden /> Regresar a la lista</> : <><X size={15} aria-hidden /> Cancelar</>}{varios}</button>
