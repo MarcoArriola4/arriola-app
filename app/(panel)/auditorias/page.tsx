@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { FileDown } from "lucide-react";
+import { FileText, FileDown } from "lucide-react";
 import { db } from "@/lib/db";
 import { requerirPermisoPagina } from "@/lib/auth";
 import { fmtFecha, normalizarNombre } from "@/lib/catalogos";
@@ -35,6 +35,7 @@ export default async function Auditorias({ searchParams }: { searchParams: Promi
             <div className="min-w-0 flex-1 basis-60"><Link href={`/auditorias/${a.id}`} className="font-semibold hover:underline">{a.cliente ?? a.buscados}</Link><p className="truncate text-xs text-neutral-500">{a.buscados}</p></div>
             <span className="text-xs text-neutral-600">{fmtFecha(a.creado)}{a.autor && ` · ${a.autor}`}</span>
             <span className="text-xs font-medium">{ESTADO[a.estado] ?? a.estado}</span>
+            {a.estado === "LISTA" && <Link href={`/auditorias/${a.id}/para-cliente`} className="btn min-h-9"><FileText size={13} aria-hidden /> Para cliente</Link>}
             {a.estado === "LISTA" && <a href={`/api/auditorias/${a.id}/word`} className="btn min-h-9"><FileDown size={13} aria-hidden /> Word</a>}
           </li>
         ))}

@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ChevronDown, FileDown, SearchCheck } from "lucide-react";
+import { ChevronDown, FileDown, FileText, SearchCheck } from "lucide-react";
 import { textoAuditada } from "@/lib/estatus";
 import type { Auditoria } from "@prisma/client";
 import { fmtFecha } from "@/lib/catalogos";
@@ -56,6 +56,7 @@ export function SeccionAuditoria({ clienteId, a }: { clienteId: string; a: Audit
         </div>
         <div className="flex flex-wrap gap-2">
           <Link href={`/auditorias/${a.id}`} className="btn">Ver reporte</Link>
+          {lista && <Link href={`/auditorias/${a.id}/para-cliente`} className="btn"><FileText size={14} /> Reporte para cliente</Link>}
           {lista && <a href={`/api/auditorias/${a.id}/word`} className="btn"><FileDown size={14} /> Word</a>}
           <Link href={`/clientes/${clienteId}/auditoria`} className="btn"><SearchCheck size={14} /> Nuevo Reporte 2</Link>
         </div>

@@ -1,6 +1,8 @@
 // Reglas sin base de datos: estatus único, pendientes en sus límites, vendedoras, sesión y respaldo cifrado.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { reporteParaCliente } from "../lib/auditoria-cliente";
+import type { MarcaAuditada } from "../lib/marcanet/auditoria";
 import { ESTATUS, estatusDe, estatusDeAuditada, textoAuditada, type DatosEstatus } from "../lib/estatus";
 import { evaluar, type MarcaPendiente, type ServicioPendiente } from "../lib/pendientes";
 import { normalizarExpediente } from "../lib/no-contratadas";
@@ -146,4 +148,30 @@ test("los plazos de la auditoría son los mismos de la app: descuentan inhábile
   assert.equal(limiteOficio("NEGATIVA", n)!.toISOString().slice(0, 10), "2026-12-13"); // 15 + 15 naturales
   assert.equal(calcularFechaLimite("NEGATIVA", n, inh).toISOString().slice(0, 10), "2026-12-13");
   for (const t of ["REQ_PAGO", "CONFIRMA_ACTO", "ANTERIORIDAD", "NEGATIVA"]) assert.equal(+limiteOficio(t, n)!, +calcularFechaLimite(t, n, inh));
+});
+
+test("reporte para cliente: solo lo importante, lo urgente primero, sin textos internos", () => {
+  const m = (denominacion: string, x: Partial<MarcaAuditada>) => ({ denominacion, expediente: denominacion, registro: null, clase: "25", tipoMarca: "", encontradaComo: [{ como: "TITULAR", nombre: "ANA" }], estatus: "", tono: "verde", ultimo: null, fechaPresentacion: null, fechaConcesion: null, vigencia: null, enApp: null, ...x }) as MarcaAuditada;
+  const G = { categoria: "GANADA" as const, vigencia: "2033-05-02T00:00:00.000Z", estatus: "Registrada · vigente hasta 02 may 2033", renovacion: { texto: "Vigente hasta 02/05/2033", tono: "verde" as const } };
+  const P = { categoria: "PROCESO" as const };
+  const r = reporteParaCliente({ busquedas: [], marcas: [
+    m("A", { ...G, ddu: { texto: "Declaración de uso: le toca del 02/05/2027 al 02/08/2027", tono: "azul" } }),
+    m("B", { ...G, ddu: { texto: "Declaración de uso POR PRESENTAR: vence el 04/01/2027", tono: "ambar" } }),
+    m("C", { ...G, ddu: { texto: "Declaración de uso presentada en tiempo (01/06/2025)", tono: "verde" } }),
+    m("D", { ...P, estatus: "Oficio por contestar (en plazo)", tono: "ambar", contestaciones: [{ texto: "Se le cita anterioridad (notificado 10/11/2026): por contestar, vence el 10/03/2027", tono: "ambar" }] }),
+    m("E", { ...P, estatus: "No se pudo consultar", tono: "gris", error: "x" }),
+    m("F", { categoria: "PERDIDA", estatus: "Caducada (no se presentó la declaración de uso en el plazo)", tono: "gris", enApp: { id: "1", clienteId: "2" } }),
+  ] });
+  const f = Object.fromEntries(r.secciones.flatMap((s) => s.filas).map((x) => [x.marca, { ...x, sigue: x.sigue.replaceAll("\u00a0", " ") }]));
+  assert.deepEqual(r.secciones[0].filas.map((x) => x.marca), ["B", "A", "C"]);
+  assert.equal(f.A.sigue, "Declaración de uso: del 2 may 2027 al 2 ago 2027");
+  assert.equal(f.B.sigue, "Presentar la declaración de uso a más tardar el 4 ene 2027");
+  assert.equal(f.C.sigue, "Renovar antes del 2 may 2033");
+  assert.equal(f.D.sigue, "El IMPI señaló una marca parecida; responder a más tardar el 10 mar 2027");
+  assert.equal(f.E.estatus, "Por confirmar");
+  assert.equal(f.F.estatus, "Caducada");
+  assert.equal(f.A.titular, null);
+  assert.equal(r.atencion, 2);
+  assert.equal(r.avisos.length, 2);
+  assert.doesNotMatch(JSON.stringify([r.secciones, r.glosario]), /contratada|undefined|sugerimos|MARCanet/i);
 });

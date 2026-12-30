@@ -1,7 +1,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ChevronLeft, FileDown } from "lucide-react";
+import { ChevronLeft, FileDown, FileText } from "lucide-react";
 import { db } from "@/lib/db";
 import { requerirPermisoPagina } from "@/lib/auth";
 import { fmtFecha } from "@/lib/catalogos";
@@ -52,6 +52,7 @@ export default async function Auditoria({ params }: { params: Promise<{ id: stri
         {cliente ? <Link href={`/clientes/${cliente.id}/auditoria`} className="inline-flex items-center gap-1 text-sm text-neutral-500 hover:text-black"><ChevronLeft size={15} /> {cliente.nombre}</Link> : <span />}
         {lista && (
           <div className="flex flex-wrap gap-2">
+            <Link href={`/auditorias/${a.id}/para-cliente`} className="btn"><FileText size={14} /> Reporte para cliente</Link>
             <a href={`/api/auditorias/${a.id}/word`} className="btn"><FileDown size={14} /> Descargar en Word</a>
             <Imprimir />
           </div>
