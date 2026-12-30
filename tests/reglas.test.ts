@@ -162,16 +162,32 @@ test("reporte para cliente: solo lo importante, lo urgente primero, sin textos i
     m("E", { ...P, estatus: "No se pudo consultar", tono: "gris", error: "x" }),
     m("F", { categoria: "PERDIDA", estatus: "Caducada (no se presentó la declaración de uso en el plazo)", tono: "gris", enApp: { id: "1", clienteId: "2" } }),
   ] });
-  const f = Object.fromEntries(r.secciones.flatMap((s) => s.filas).map((x) => [x.marca, { ...x, sigue: x.sigue.replaceAll("\u00a0", " ") }]));
-  assert.deepEqual(r.secciones[0].filas.map((x) => x.marca), ["B", "A", "C"]);
+  const f = Object.fromEntries(r.grupos.flatMap((g) => g.secciones).flatMap((s) => s.filas).map((x) => [x.marca, { ...x, sigue: x.sigue.replaceAll("\u00a0", " ") }]));
+  assert.deepEqual(r.grupos[0].secciones[0].filas.map((x) => x.marca), ["B", "A", "C"]);
   assert.equal(f.A.sigue, "Declaración de uso: del 2 may 2027 al 2 ago 2027");
   assert.equal(f.B.sigue, "Presentar la declaración de uso a más tardar el 4 ene 2027");
   assert.equal(f.C.sigue, "Renovar antes del 2 may 2033");
   assert.equal(f.D.sigue, "El IMPI señaló una marca parecida; responder a más tardar el 10 mar 2027");
   assert.equal(f.E.estatus, "Por confirmar");
   assert.equal(f.F.estatus, "Caducada");
-  assert.equal(f.A.titular, null);
+  assert.deepEqual(r.grupos.map((g) => [g.titular, g.total]), [["ANA", 6]]);
   assert.equal(r.atencion, 2);
   assert.equal(r.avisos.length, 2);
-  assert.doesNotMatch(JSON.stringify([r.secciones, r.glosario]), /contratada|undefined|sugerimos|MARCanet/i);
+  assert.doesNotMatch(JSON.stringify([r.grupos, r.glosario]), /contratada|undefined|sugerimos|MARCanet/i);
+});
+
+test("reporte para cliente: todas las marcas van bajo su titular del IMPI, sin huecos", () => {
+  const m = (expediente: string, titular: string | null, como: "TITULAR" | "APODERADO", nombre: string) => ({ denominacion: expediente, expediente, registro: null, clase: "25", tipoMarca: "", titular, encontradaComo: [{ como, nombre }], estatus: "En trámite ante el IMPI", tono: "azul", categoria: "PROCESO", ultimo: null, fechaPresentacion: null, fechaConcesion: null, vigencia: null, enApp: null }) as MarcaAuditada;
+  const r = reporteParaCliente({ busquedas: [], marcas: [
+    m("1", "ANA LOPEZ MARTÍNEZ", "APODERADO", "OTRO"),
+    m("2", null, "TITULAR", "ANA LOPEZ MARTINEZ"),
+    m("3", "ANA LOPEZ MARTÍNEZ , LUIS PEREZ", "APODERADO", "ANA LOPEZ MARTINEZ"),
+    m("4", "LUIS PEREZ, ANA LOPEZ MARTINEZ", "APODERADO", "ANA LOPEZ MARTINEZ"),
+    m("5", "MODA NORTE, S.A. DE C.V.", "APODERADO", "ANA LOPEZ MARTINEZ"),
+    m("6", null, "APODERADO", "ANA LOPEZ MARTINEZ"),
+  ] });
+  assert.deepEqual(r.grupos.map((g) => [g.titular, g.secciones.flatMap((s) => s.filas.map((f) => f.expediente)).join()]), [
+    ["ANA LOPEZ MARTÍNEZ", "1,2"], ["ANA LOPEZ MARTÍNEZ y LUIS PEREZ", "3,4"], ["MODA NORTE, S.A. DE C.V.", "5"], ["Titular por confirmar", "6"],
+  ]);
+  assert.match(r.avisos.join(), /Titular por confirmar.*6 \(6\)/);
 });

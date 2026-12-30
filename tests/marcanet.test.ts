@@ -37,6 +37,16 @@ test("respuesta completa: se lee, con la vigencia tal cual la da MARCanet", asyn
   assert.equal(r.fechaVigencia.getUTCFullYear(), 2035);
 });
 
+test("el titular sale de «Datos del titular» (con cotitulares), nunca del apoderado", async () => {
+  const conTitular = ficha("3000999").replace("<table>", '<span id="titularSeccion">Datos del titular</span><span id="titNomId">Nombre</span><span id="j_idt266:0:dataTitNomId">ANA  LÓPEZ , LUIS  PÉREZ</span><span id="frmDetalleExp:dtGrdApoderadosId:0:dataApoNomId">EL APODERADO</span><span id="sbVwGral:j_idt9:0:dataTitNomId"></span><table>');
+  simular("3000999", { ficha: conTitular });
+  assert.equal((await consulta.consultarMarcanet("3000999")).titular, "ANA LÓPEZ, LUIS PÉREZ");
+  simular("3000999", { ficha: conTitular });
+  assert.equal(await consulta.consultarTitular("3000999"), "ANA LÓPEZ, LUIS PÉREZ");
+  simular("3000999");
+  assert.equal((await consulta.consultarMarcanet("3000999")).titular, null);
+});
+
 test("fallas: ficha cortada, oficios cortados, captcha, otro expediente y formato inesperado no tocan los datos", async () => {
   const m = await marca(db, { fechaVigencia: dia("2034-01-01"), marcanetSync: dia("2027-01-01") });
   const n = m.numeroExpediente!;

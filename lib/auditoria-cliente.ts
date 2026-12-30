@@ -6,7 +6,6 @@ import { CLASES_NIZA } from "./redaccion-auditoria";
 export type TonoCliente = "verde" | "azul" | "ambar" | "rojo" | "gris";
 export type FilaCliente = {
   marca: string;
-  titular: string | null; // solo si el reporte trae más de un titular
   expediente: string;
   registro: string | null;
   clase: string; // "Clase 25 · ropa, calzado y sombrerería"
@@ -18,7 +17,9 @@ export type FilaCliente = {
   atencion: boolean;
 };
 export type SeccionCliente = { id: "GANADA" | "PROCESO" | "PERDIDA"; titulo: string; filas: FilaCliente[] };
-export type ReporteCliente = { total: number; atencion: number; secciones: SeccionCliente[]; glosario: { termino: string; texto: string }[]; avisos: string[] };
+/** Las marcas de un titular (o de los mismos cotitulares), por estatus. */
+export type GrupoTitular = { titular: string; total: number; secciones: SeccionCliente[] };
+export type ReporteCliente = { total: number; atencion: number; cuenta: Record<SeccionCliente["id"], number>; grupos: GrupoTitular[]; glosario: { termino: string; texto: string }[]; avisos: string[] };
 
 const MES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
 /** (con espacios que no se parten: la fecha queda siempre en un renglón) */
@@ -89,23 +90,45 @@ const claseTxt = (c: string | null | undefined) => {
   return n.length === 1 ? `Clase ${n[0]}${CLASES_NIZA[n[0]] ? ` · ${CLASES_NIZA[n[0]]}` : ""}` : `Clases ${n.join(", ")}`;
 };
 
+const plano = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z0-9&]/g, " ").replace(/\s+/g, " ").trim();
+/** Lo que sigue a una coma y es parte de la razón social («EMPRESA, S.A. DE C.V.»), no otro titular. */
+const ES_SOCIEDAD = /^(S\s?A(\s?P\s?I|\s?B)?|S\s?DE\s?R\s?L(\s?MI)?|S\s?C|A\s?C|S\s?P\s?R|S\s?A\s?S|SOCIEDAD|INC|LLC|LTD|CORP|CO|GMBH|S\s?L)\b/;
+/** Titulares de una marca, uno por uno: «ANA LÓPEZ , JUAN PÉREZ» → [ANA LÓPEZ, JUAN PÉREZ]. */
+export function titularesDe(m: MarcaAuditada): string[] {
+  const texto = m.titular || m.encontradaComo.find((x) => x.como === "TITULAR")?.nombre || "";
+  return texto.split(",").map((t) => t.replace(/\s+/g, " ").trim()).filter(Boolean)
+    .reduce<string[]>((l, t) => (l.length && ES_SOCIEDAD.test(plano(t)) ? [...l.slice(0, -1), `${l[l.length - 1]}, ${t}`] : [...l, t]), []);
+}
+export const SIN_TITULAR = "Titular por confirmar";
+const enLista = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} y ${xs[xs.length - 1]}`);
+
 /** Arma el reporte para el cliente. `avisos` es solo para el despacho: qué conviene revisar antes de entregarlo (no se imprime). */
 export function reporteParaCliente(r: ResultadoAuditoria): ReporteCliente {
-  const titularDe = (m: MarcaAuditada) => m.encontradaComo.find((x) => x.como === "TITULAR")?.nombre ?? null;
   const nombreDe = (m: MarcaAuditada) => (/sin denominaci/i.test(m.denominacion) && /DISE[ÑN]O/i.test(m.tipoMarca ?? "") ? "Logotipo (sin nombre)" : m.denominacion);
-  const varios = new Set(r.marcas.map(titularDe).filter(Boolean)).size > 1;
-  const seccion = (id: SeccionCliente["id"], titulo: string, leer: (m: MarcaAuditada) => Lectura): SeccionCliente => ({
+  const seccion = (marcas: MarcaAuditada[], id: SeccionCliente["id"], titulo: string, leer: (m: MarcaAuditada) => Lectura): SeccionCliente => ({
     id, titulo,
-    filas: r.marcas.filter((m) => categoriaDe(m) === id)
-      .map((m) => ({ marca: nombreDe(m), titular: varios ? titularDe(m) : null, expediente: m.expediente, registro: m.registro || null, clase: claseTxt(m.clase), vigencia: id === "GANADA" ? fechaIso(m.vigencia) : null, ...leer(m) }))
+    filas: marcas.filter((m) => categoriaDe(m) === id)
+      .map((m) => ({ marca: nombreDe(m), expediente: m.expediente, registro: m.registro || null, clase: claseTxt(m.clase), vigencia: id === "GANADA" ? fechaIso(m.vigencia) : null, ...leer(m) }))
       // Primero lo que tiene fecha límite; después por nombre
       .sort((a, b) => Number(b.atencion) - Number(a.atencion) || a.marca.localeCompare(b.marca, "es") || a.expediente.localeCompare(b.expediente)),
   });
-  const secciones = [
-    seccion("GANADA", "Marcas registradas", registrada),
-    seccion("PROCESO", "Marcas en trámite", enProceso),
-    seccion("PERDIDA", "Marcas que ya no están vigentes", perdida),
-  ].filter((s) => s.filas.length);
+  // Un grupo por titular; los mismos cotitulares en otro orden o con otros acentos son el mismo grupo
+  const porTitular = new Map<string, { titulares: string[]; marcas: MarcaAuditada[] }>();
+  for (const m of r.marcas) {
+    const titulares = titularesDe(m), k = titulares.map(plano).sort().join("|");
+    const g = porTitular.get(k) ?? { titulares, marcas: [] };
+    g.marcas.push(m);
+    porTitular.set(k, g);
+  }
+  const grupos: GrupoTitular[] = [...porTitular.values()]
+    .sort((a, b) => Number(!a.titulares.length) - Number(!b.titulares.length) || b.marcas.length - a.marcas.length || a.titulares.join().localeCompare(b.titulares.join(), "es"))
+    .map(({ titulares, marcas }) => ({
+      titular: enLista(titulares) || SIN_TITULAR, total: marcas.length,
+      secciones: [seccion(marcas, "GANADA", "Registradas", registrada), seccion(marcas, "PROCESO", "En trámite", enProceso), seccion(marcas, "PERDIDA", "Ya no vigentes", perdida)].filter((s) => s.filas.length),
+    }));
+  const secciones = grupos.flatMap((g) => g.secciones);
+  const cuenta = { GANADA: 0, PROCESO: 0, PERDIDA: 0 };
+  for (const s of secciones) cuenta[s.id] += s.filas.length;
 
   const texto = secciones.flatMap((s) => s.filas.map((f) => `${f.estatus} ${f.sigue}`)).join("\n");
   const glosario = [
@@ -118,24 +141,22 @@ export function reporteParaCliente(r: ResultadoAuditoria): ReporteCliente {
   const avisar = (ms: MarcaAuditada[], t: string) => (ms.length ? [`${t}: ${nombres(ms)}`] : []);
   const proceso = r.marcas.filter((m) => categoriaDe(m) === "PROCESO");
   const avisos = [
+    ...avisar(r.marcas.filter((m) => !titularesDe(m).length), "No se tiene el titular del IMPI y salen en «Titular por confirmar»; haz un Reporte 2 nuevo para completarlo"),
     ...avisar(r.marcas.filter((m) => m.error), "No se pudieron consultar y salen «Por confirmar»"),
     ...avisar(proceso.filter((m) => m.registro), "Salen en trámite o en proceso, pero ya traen número de registro; confírmalas en MARCanet"),
     ...avisar(proceso.filter((m) => /venció el plazo|sin juicio/i.test(m.estatus)), "Negativa con el plazo vencido en MARCanet; confirma si se presentó juicio de nulidad"),
     ...avisar(proceso.filter((m) => m.contestaciones?.some((c) => /FUERA de tiempo/.test(c.texto))), "Se contestaron fuera de tiempo; al cliente solo se le dice en qué va el trámite"),
     ...avisar(r.marcas.filter((m) => m.enApp && /^Caducada/.test(perdida(m).estatus) && categoriaDe(m) === "PERDIDA"), "Marcas que llevas tú y salen como caducadas; confirma antes de entregarlo"),
   ];
-  return { total: r.marcas.length, atencion: secciones.reduce((n, s) => n + s.filas.filter((f) => f.atencion).length, 0), secciones, glosario, avisos };
+  return { total: r.marcas.length, atencion: secciones.reduce((n, s) => n + s.filas.filter((f) => f.atencion).length, 0), cuenta, grupos, glosario, avisos };
 }
 
 /** Las cifras de arriba (pantalla y Word). */
-export const cifrasCliente = (x: ReporteCliente) => {
-  const n = (id: string) => x.secciones.find((s) => s.id === id)?.filas.length ?? 0;
-  return [
-    { t: "Registradas", n: n("GANADA"), tono: "verde" as const },
-    { t: "En trámite", n: n("PROCESO"), tono: "azul" as const },
-    { t: "Ya no vigentes", n: n("PERDIDA"), tono: "gris" as const },
-    { t: "Con fecha límite próxima", n: x.atencion, tono: "ambar" as const },
-  ];
-};
-/** Títulos de columna por sección: solo las registradas llevan vigencia. */
-export const columnasCliente = (id: SeccionCliente["id"]) => ["Marca", "Expediente", "Estatus", ...(id === "GANADA" ? ["Vigente hasta"] : []), id === "PERDIDA" ? "Motivo" : "Qué sigue"];
+export const cifrasCliente = (x: ReporteCliente) => [
+  { t: "Registradas", n: x.cuenta.GANADA, tono: "verde" as const },
+  { t: "En trámite", n: x.cuenta.PROCESO, tono: "azul" as const },
+  { t: "Ya no vigentes", n: x.cuenta.PERDIDA, tono: "gris" as const },
+  { t: "Con fecha límite próxima", n: x.atencion, tono: "ambar" as const },
+];
+export const COLUMNAS_CLIENTE = ["Marca", "Expediente", "Estatus", "Vigente hasta", "Qué sigue o motivo"];
+export const vigenciaTxt = (id: SeccionCliente["id"], f: FilaCliente) => f.vigencia ?? (id === "GANADA" ? "Por confirmar" : "—");

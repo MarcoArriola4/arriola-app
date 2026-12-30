@@ -21,6 +21,8 @@ export type TramiteMarcanet = { folio: string; anio: string; descripcion: string
 export type ExpedienteMarcanet = {
   numeroExpediente: string;
   denominacion: string | null;
+  /** titular(es) tal como están en la ficha del IMPI (null si se usaron los datos guardados en la app) */
+  titular?: string | null;
   numeroRegistro: string | null;
   fechaPresentacion: Date | null;
   fechaConcesion: Date | null;
@@ -145,6 +147,12 @@ function dato(html: HTMLElement, etiqueta: string): string | null {
   return null;
 }
 
+/** «Datos del titular» → Nombre (si son varios, todos). El recuadro de apoderado es otro campo: no se confunden. */
+export function titularDeFicha(html: HTMLElement): string | null {
+  const nombres = html.querySelectorAll("span").filter((s) => /(^|:)dataTitNomId$/.test(s.id)).map((s) => limpiar(s.text).replace(/\s+,/g, ",")).filter(Boolean);
+  return [...new Set(nombres)].join(", ") || null;
+}
+
 /** Qué expediente se busca cuando el número lo comparten varios (p. ej. una marca antigua y un aviso comercial). */
 export type PistaExpediente = { tipo?: "MARCA" | "AVISO" | "NOMBRE_COMERCIAL" | string | null; registro?: string | null; denominacion?: string | null };
 
@@ -170,11 +178,8 @@ function elegirDeLista(xml: string, pista: PistaExpediente = {}): string | null 
   return [...opciones].sort((a, b) => puntos(b) - puntos(a))[0].link;
 }
 
-/**
- * Consulta un expediente. Lanza MarcanetError si no existe o si el servicio falla.
- * Si el número lo comparten varios expedientes (MARCanet muestra «Expedientes encontrados»), `pista` dice cuál es.
- */
-export async function consultarMarcanet(numeroExpediente: string, pista?: PistaExpediente): Promise<ExpedienteMarcanet> {
+/** Abre la ficha de un expediente en MARCanet y comprueba que sea la correcta. */
+async function abrirFicha(numeroExpediente: string, pista?: PistaExpediente) {
   const s = new Sesion();
   const inicio = await s.pedir(BUSQUEDA);
   const vs = viewState(inicio);
@@ -225,6 +230,20 @@ export async function consultarMarcanet(numeroExpediente: string, pista?: PistaE
   // Sin el número de expediente en la ficha no se confía en la respuesta (evita guardar "sin oficios" por error)
   if (!numero) throw new MarcanetError("MARCanet no devolvió la ficha del expediente");
   if (numero !== numeroExpediente) throw new MarcanetError(`MARCanet devolvió otro expediente (${numero})`);
+  return { s, detalleHtml, detalle };
+}
+
+/** Solo el titular de un expediente (3 consultas: no abre oficios ni promociones). */
+export async function consultarTitular(numeroExpediente: string, pista?: PistaExpediente) {
+  return titularDeFicha((await abrirFicha(numeroExpediente, pista)).detalle);
+}
+
+/**
+ * Consulta un expediente. Lanza MarcanetError si no existe o si el servicio falla.
+ * Si el número lo comparten varios expedientes (MARCanet muestra «Expedientes encontrados»), `pista` dice cuál es.
+ */
+export async function consultarMarcanet(numeroExpediente: string, pista?: PistaExpediente): Promise<ExpedienteMarcanet> {
+  const { s, detalleHtml, detalle } = await abrirFicha(numeroExpediente, pista);
   const vsDetalle = viewState(detalleHtml);
   exigirTabla(detalle, "frmDetalleExp:dtTblTramitesId_data", "trámites");
   if (!vsDetalle || !/(<\/html>|&lt;\/html&gt;(-->)?)\s*$/i.test(detalleHtml)) throw new MarcanetError("MARCanet respondió incompleto (la ficha llegó cortada)");
@@ -274,6 +293,7 @@ export async function consultarMarcanet(numeroExpediente: string, pista?: PistaE
   return {
     numeroExpediente,
     denominacion: dato(detalle, "Denominación"),
+    titular: titularDeFicha(detalle),
     numeroRegistro: dato(detalle, "Número de registro")?.match(/\d+/)?.[0] ?? null,
     fechaPresentacion: fechaMx(dato(detalle, "Fecha de presentación")),
     fechaConcesion: fechaMx(dato(detalle, "Fecha de concesión")),

@@ -2,11 +2,12 @@
 import { readFile } from "fs/promises";
 import path from "path";
 import { AlignmentType, BorderStyle, Document, Footer, HeadingLevel, ImageRun, Packer, PageNumber, Paragraph, ShadingType, Table, TableCell, TableLayoutType, TableRow, TextRun, VerticalAlign, WidthType } from "docx";
-import { cifrasCliente, columnasCliente, type ReporteCliente, type TonoCliente } from "./auditoria-cliente";
+import { COLUMNAS_CLIENTE, cifrasCliente, vigenciaTxt, type ReporteCliente, type TonoCliente } from "./auditoria-cliente";
 
 const OSCURO = "1F1F1F";
 const COLOR: Record<TonoCliente, string> = { verde: "1B5E20", azul: "0D47A1", ambar: "8A5A00", rojo: "B71C1C", gris: "555555" };
 const ANCHO = 10512; // carta con márgenes de 0.6"
+const ANCHOS = [3150, 1700, 1650, 1450, 2562];
 const nada = { style: BorderStyle.NONE, size: 0, color: "FFFFFF" };
 const raya = { style: BorderStyle.SINGLE, size: 4, color: "E2E2E2" };
 const sinBordes = { top: nada, bottom: nada, left: nada, right: nada, insideHorizontal: nada, insideVertical: nada };
@@ -32,22 +33,24 @@ export async function auditoriaClienteEnWord({ cliente, fecha, reporte: x }: { c
         ] })], sinBordes),
         new Paragraph({ spacing: { before: 320, after: 200 }, children: [t(cliente, { bold: true, size: 34 })] }),
         tabla([cuarto, cuarto, cuarto, cuarto], [new TableRow({ children: cifrasCliente(x).map((c) => celda([p(t(String(c.n), { bold: true, size: 36, color: COLOR[c.tono] })), p(t(c.t, { size: 17, color: "666666" }))], cuarto, "F7F7F7")) })], sinBordes),
-        ...x.secciones.flatMap((s) => {
-          const anchos = s.id === "GANADA" ? [3300, 1700, 1400, 1450, 2662] : [3400, 1700, 1900, 3512];
-          return [
-            new Paragraph({ heading: HeadingLevel.HEADING_2, keepNext: true, spacing: { before: 360, after: 100 }, children: [t(s.titulo, { bold: true, size: 25, color: OSCURO }), t(`   ${s.filas.length}`, { size: 21, color: "888888" })] }),
-            tabla(anchos, [
-              new TableRow({ tableHeader: true, cantSplit: true, children: columnasCliente(s.id).map((h, i) => celda([p(t(h, { bold: true, size: 16, color: "666666" }))], anchos[i], "F7F7F7")) }),
+        // Un encabezado por titular y debajo una sola tabla con sus marcas, separadas por estatus
+        ...x.grupos.flatMap((g) => [
+          new Paragraph({ heading: HeadingLevel.HEADING_2, keepNext: true, spacing: { before: 400, after: 20 }, children: [t("Titular", { size: 17, color: "666666" })] }),
+          new Paragraph({ keepNext: true, spacing: { after: 120 }, children: [t(g.titular, { bold: true, size: 25, color: OSCURO }), t(`   ${g.total} ${g.total === 1 ? "marca" : "marcas"}`, { size: 19, color: "888888" })] }),
+          tabla(ANCHOS, [
+            new TableRow({ tableHeader: true, cantSplit: true, children: COLUMNAS_CLIENTE.map((h, i) => celda([p(t(h, { bold: true, size: 16, color: "666666" }))], ANCHOS[i], "F7F7F7")) }),
+            ...g.secciones.flatMap((s) => [
+              new TableRow({ cantSplit: true, children: [new TableCell({ columnSpan: ANCHOS.length, margins: { top: 140, bottom: 60, left: 110, right: 110 }, children: [new Paragraph({ keepNext: true, children: [t(s.titulo, { bold: true, size: 20, color: OSCURO }), t(`  ${s.filas.length}`, { size: 18, color: "888888" })] })] })] }),
               ...s.filas.map((f) => new TableRow({ cantSplit: true, children: [
-                [p(t(f.marca, { bold: true, size: 21 })), p(t(f.clase, { size: 16, color: "666666" })), ...(f.titular ? [p(t(`Titular: ${f.titular}`, { size: 16, color: "666666" }))] : [])],
+                [p(t(f.marca, { bold: true, size: 21 })), p(t(f.clase, { size: 16, color: "666666" }))],
                 [p(t(f.expediente)), ...(f.registro ? [p(t(`Registro ${f.registro}`, { size: 16, color: "666666" }))] : [])],
                 [p(t(f.estatus, { bold: true, color: COLOR[f.tono] }))],
-                ...(s.id === "GANADA" ? [[p(t(f.vigencia ?? "Por confirmar"))]] : []),
+                [p(t(vigenciaTxt(s.id, f)))],
                 [p(t(f.sigue, { bold: f.atencion, color: f.atencion ? COLOR[f.tono] : "333333" }))],
-              ].map((c, i) => celda(c, anchos[i])) })),
-            ], { ...sinBordes, top: raya, bottom: raya, insideHorizontal: raya }),
-          ];
-        }),
+              ].map((c, i) => celda(c, ANCHOS[i])) })),
+            ]),
+          ], { ...sinBordes, top: raya, bottom: raya, insideHorizontal: raya }),
+        ]),
         ...(x.total ? [] : [new Paragraph({ spacing: { before: 300 }, children: [t("No se encontraron marcas en el IMPI a nombre de los titulares consultados.", { color: "666666" })] })]),
         ...x.glosario.map((g, i) => new Paragraph({ spacing: { before: i ? 0 : 360, after: 60 }, keepLines: true, children: [t(`${g.termino}: `, { bold: true, size: 17 }), t(g.texto, { size: 17, color: "555555" })] })),
       ],

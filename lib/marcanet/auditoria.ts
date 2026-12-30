@@ -10,6 +10,8 @@ import { sumarMeses } from "../plazos";
 
 export type MarcaAuditada = Omit<MarcaEncontrada, "nombreImpi"> & {
   encontradaComo: { como: Como; nombre: string }[];
+  /** titular(es) según la ficha del IMPI (las que solo se encontraron por apoderado no lo traen en la búsqueda) */
+  titular?: string | null;
   estatus: string; // explicado para el cliente
   tono: "verde" | "azul" | "ambar" | "rojo" | "gris";
   ultimo: { fecha: string; texto: string } | null;
@@ -278,7 +280,8 @@ async function avanzar(db: PrismaClient, id: string, limite: number): Promise<bo
       // Si la app consultó esa marca hace menos de 7 días se usan sus datos de MARCanet; si no, se consulta de nuevo
       const r: ExpedienteMarcanet =
         // (si le falta la vigencia o su última consulta falló, no se reutiliza: se consulta de nuevo)
-        e && e.marcanetSync && e.marcanetSync.getTime() > reciente && !e.marcanetError && (!e.numeroRegistro || e.fechaVigencia)
+        // (tampoco si solo se encontró por apoderado: los datos guardados no traen al titular del IMPI)
+        e && m.encontradaComo.some((x) => x.como === "TITULAR") && e.marcanetSync && e.marcanetSync.getTime() > reciente && !e.marcanetError && (!e.numeroRegistro || e.fechaVigencia)
           ? {
               numeroExpediente: m.expediente, denominacion: m.denominacion, numeroRegistro: e.numeroRegistro, fechaPresentacion: e.fechaPresentacion, fechaConcesion: e.fechaConcesion, fechaVigencia: e.fechaVigencia,
               tramites: e.tramitesImpi.map((t) => ({ folio: t.folio, anio: t.anio, descripcion: t.descripcion, fechaInicio: t.fechaInicio, fechaConclusion: t.fechaConclusion })),
@@ -292,6 +295,7 @@ async function avanzar(db: PrismaClient, id: string, limite: number): Promise<bo
       m.ultimo = u ? { fecha: u.fecha.toISOString(), texto: u.texto } : null;
       m.fechaPresentacion = iso(r.fechaPresentacion);
       m.fechaConcesion = iso(r.fechaConcesion);
+      if (r.titular) m.titular = r.titular;
       if (!m.registro && r.numeroRegistro) m.registro = r.numeroRegistro;
     } catch (err) {
       if (err instanceof MarcanetCuotaError) throw err;
